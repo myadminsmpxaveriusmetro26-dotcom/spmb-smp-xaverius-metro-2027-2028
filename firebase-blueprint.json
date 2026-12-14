@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized school administrator profile in Firestore for RBAC verification",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google email address of the administrator",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full display name of the administrator",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMINISTRATOR", "OPERATOR"],
+          "description": "Administrative role"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSyncEvent": {
+      "title": "WorkspaceSyncEvent",
+      "description": "Private administrator audit record for Google Workspace actions",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the operator who initiated the Workspace action",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serviceName": {
+          "type": "string",
+          "enum": ["AUTH", "DRIVE", "SHEETS", "DOCS", "GMAIL"],
+          "description": "Google Workspace service name"
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Action identifier",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["SUCCESS", "FAILED", "TERKIRIM", "GAGAL"],
+          "description": "Outcome status"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Non-PII operational summary",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["ownerUid", "serviceName", "actionType", "status", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Verified SPMB administrator allowlist documents keyed by Firebase Auth UID"
+    },
+    "/workspaceAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSyncEvent" },
+      "description": "Private audit trail of Google Workspace actions initiated by authenticated administrators"
+    }
+  }
+}

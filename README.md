@@ -1,11 +1,15 @@
-<div align="center">
+# SPMB SMP Xaverius Metro — source project
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+This repository contains the application source code prepared as a clean starting point for the school's new project.
 
-  <h1>Built with AI Studio</h2>
+## Important setup notes
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- The original database backup files were intentionally excluded from this source archive because they may contain personal data.
+- Firebase configuration values in `firebase-applet-config.json` are placeholders. Configure a new school-owned Firebase project before enabling Firebase features.
+- Never commit `.env` files, API secrets, service-account JSON files, private keys, or applicant data.
+- The current source still contains PostgreSQL-oriented backend modules. Google Sheets is **not yet** the primary database; that requires a deliberate backend/repository migration and testing before deployment.
+- Do not connect production applicant records until authentication, authorization, backups, and data-integrity tests have passed.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Development
 
-</div>
+See `package.json` for the project scripts. Configure required secrets through the hosting platform's secret manager, not in source files.

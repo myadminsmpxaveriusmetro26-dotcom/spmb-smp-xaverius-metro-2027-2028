@@ -1,0 +1,6 @@
+{
+  "name": "SPMB SMP XAVERIUS METRO",
+  "description": "Smart Admission Management System — Sistem Penerimaan Murid Baru SMP Xaverius Metro yang modern, multi-tahun ajaran, dan terintegrasi database PostgreSQL permanen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,118 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'thomasanggian94@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 150
+        && data.role in ['ADMINISTRATOR', 'OPERATOR']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceSyncEvent(data) {
+      return data.keys().hasAll(['ownerUid', 'serviceName', 'actionType', 'status', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'serviceName', 'actionType', 'status', 'summary', 'createdAt'])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.serviceName in ['AUTH', 'DRIVE', 'SHEETS', 'DOCS', 'GMAIL']
+        && data.actionType is string
+        && data.actionType.size() >= 1
+        && data.actionType.size() <= 80
+        && data.status in ['SUCCESS', 'FAILED', 'TERKIRIM', 'GAGAL']
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 400
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid)
+        && isSignedIn()
+        && (request.auth.uid == uid || isSuperAdmin());
+
+      allow list: if isSuperAdmin();
+
+      allow create: if isValidId(uid)
+        && isSuperAdmin()
+        && isValidAdminMember(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isSuperAdmin()
+        && isValidAdminMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role', 'updatedAt']);
+
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /workspaceAuditLogs/{logId} {
+      allow get: if isValidId(logId)
+        && isAdmin()
+        && (existing().ownerUid == request.auth.uid || isSuperAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
+
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidWorkspaceSyncEvent(incoming());
+
+      allow update, delete: if false;
+    }
+  }
+}
