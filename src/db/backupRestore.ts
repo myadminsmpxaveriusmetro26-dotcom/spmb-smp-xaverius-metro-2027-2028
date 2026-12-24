@@ -24,6 +24,7 @@ import {
 } from './schema.ts';
 import type { FeeConfig, PaymentAllocationItem } from '../lib/finance.ts';
 import type { TpaSyncSummary } from '../lib/tpa.ts';
+import { normalizeRegistrationWave } from '../lib/constants.ts';
 import { getDefaultPermissions, resolveEffectivePermissions } from '../lib/security.ts';
 import {
   computeCanonicalSha256,
@@ -1613,25 +1614,33 @@ export async function runRestoreFullBackup(
     );
   }
 
-  // 4. Create automatic safety backup BEFORE destructive replacement (in production mode)
+  // 4. Create automatic safety backup BEFORE replacement (best-effort if container disk is writable)
   let safetyBackupPath: string | null = null;
   if (saveSafetyBackup) {
-    const preSnapshot = await runExportFullBackup(dbClient);
-    const protectedPreSnapshot = protectBackupUsersInPlace(
-      preSnapshot,
-      options?.encryptionSecretOverride,
-    );
-    const targetDir =
-      options?.safetyBackupDir || path.resolve(process.cwd(), 'backups');
-    await fs.promises.mkdir(targetDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filePath = path.join(targetDir, `pre-restore-safety-${stamp}.json`);
-    await fs.promises.writeFile(
-      filePath,
-      JSON.stringify(protectedPreSnapshot, null, 2),
-      'utf8',
-    );
-    safetyBackupPath = filePath;
+    try {
+      const preSnapshot = await runExportFullBackup(dbClient);
+      const protectedPreSnapshot = protectBackupUsersInPlace(
+        preSnapshot,
+        options?.encryptionSecretOverride,
+      );
+      const targetDir =
+        options?.safetyBackupDir || path.resolve(process.cwd(), 'backups');
+      await fs.promises.mkdir(targetDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filePath = path.join(targetDir, `pre-restore-safety-${stamp}.json`);
+      await fs.promises.writeFile(
+        filePath,
+        JSON.stringify(protectedPreSnapshot, null, 2),
+        'utf8',
+      );
+      safetyBackupPath = filePath;
+    } catch (fsErr) {
+      const fsMsg = fsErr instanceof Error ? fsErr.message : String(fsErr);
+      console.warn('Skipping local pre-restore safety file write:', fsMsg);
+      warnings.push(
+        'Cadangan pengaman file lokal tidak dapat ditulis pada filesystem container; pemulihan tetap dijalankan secara atomik dalam transaksi database Cloud SQL.',
+      );
+    }
   }
 
   // Compute expected aggregates for post-restore validation inside transaction
@@ -2007,6 +2016,7 @@ export async function runRestoreFullBackup(
           registrationNumber: String(a.registrationNumber),
           registrationDate: String(a.registrationDate),
           registrationMode: String(a.registrationMode ?? 'Pendaftaran Offline'),
+          registrationWave: normalizeRegistrationWave(a.registrationWave),
           fullName: String(a.fullName),
           gender: String(a.gender),
           nisn: String(a.nisn),

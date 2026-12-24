@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   academicYears,
@@ -37,7 +38,12 @@ import {
   type FeeConfig,
   type PaymentAllocationItem,
 } from '../lib/finance.ts';
-import { normalizeReligion } from '../lib/constants.ts';
+import {
+  formatRegistrationWaveLabel,
+  normalizeRegistrationWave,
+  normalizeReligion,
+  REGISTRATION_WAVE_UNASSIGNED_KEY,
+} from '../lib/constants.ts';
 import {
   computeAnnouncementSnapshotWithRanks,
   computeTpaResultStatus,
@@ -78,6 +84,12 @@ import {
   type RestoreBackupOptions,
   type RestoreValidationReport,
 } from './backupRestore.ts';
+import type {
+  PublicAdmissionStatusResponse,
+  PublicLetterSettings,
+  PublicPublishedTpaResult,
+  PublicTpaAnnouncementLetterResponse,
+} from '../lib/publicAdmission.ts';
 
 function sanitizeDbError(context: string, error: unknown): Error {
   console.error(`[DB Error] ${context}:`, error);
@@ -574,6 +586,7 @@ export interface ApplicantInputPayload {
   originSchoolAddress?: string;
   graduationYear: string;
   registrationPath: string;
+  registrationWave?: string | null;
   academicAchievement?: string;
   nonAcademicAchievement?: string;
   scholarshipInfo?: string;
@@ -660,6 +673,7 @@ export async function createApplicant(
           registrationNumber,
           registrationDate: payload.registrationDate || today,
           registrationMode: payload.registrationMode || 'Pendaftaran Offline',
+          registrationWave: normalizeRegistrationWave(payload.registrationWave),
           fullName: payload.fullName.trim(),
           gender: payload.gender,
           nisn: payload.nisn.trim(),
@@ -829,6 +843,10 @@ export async function updateApplicant(
           academicYearId: payload.academicYearId,
           registrationDate: payload.registrationDate || existing.registrationDate,
           registrationMode: payload.registrationMode || existing.registrationMode,
+          registrationWave:
+            payload.registrationWave !== undefined
+              ? normalizeRegistrationWave(payload.registrationWave)
+              : existing.registrationWave,
           fullName: payload.fullName.trim(),
           gender: payload.gender,
           nisn: payload.nisn.trim(),
@@ -852,7 +870,7 @@ export async function updateApplicant(
           scholarshipInfo: payload.scholarshipInfo?.trim() || null,
           residenceChoice: payload.residenceChoice || 'Orang Tua/Wali',
           additionalNotes: payload.additionalNotes?.trim() || null,
-          currentStatus: payload.currentStatus,
+          currentStatus: payload.currentStatus ?? existing.currentStatus,
           fileReturnStatus: payload.fileReturnStatus ?? existing.fileReturnStatus,
           fileSubmittedDate:
             payload.fileSubmittedDate !== undefined
@@ -984,13 +1002,14 @@ export async function updateApplicant(
         }
       }
 
-      if (existing.currentStatus !== payload.currentStatus || payload.statusNote) {
+      const resolvedNextStatus = payload.currentStatus ?? existing.currentStatus;
+      if (existing.currentStatus !== resolvedNextStatus || payload.statusNote) {
         await tx.insert(registrationStatus).values({
           applicantId: id,
-          status: payload.currentStatus,
+          status: resolvedNextStatus,
           notes:
             payload.statusNote ||
-            `Status penerimaan diperbarui dari "${existing.currentStatus}" ke "${payload.currentStatus}".`,
+            `Status penerimaan diperbarui dari "${existing.currentStatus}" ke "${resolvedNextStatus}".`,
           changedBy: userId,
         });
       }
@@ -1017,6 +1036,16 @@ export async function updateApplicant(
         entityType: 'APPLICANT',
         entityId: id,
         description: `${userName} mengubah status wawancara ${updated.fullName} (${updated.registrationNumber}) menjadi "${updated.interviewStatus}"`,
+      });
+    }
+    if ((existing.registrationWave ?? null) !== (updated.registrationWave ?? null)) {
+      await logActivity({
+        userId,
+        userName,
+        action: 'UPDATE_REGISTRATION_WAVE',
+        entityType: 'APPLICANT',
+        entityId: id,
+        description: `${userName} mengubah gelombang pendaftaran ${updated.fullName} (${updated.registrationNumber}) dari "${formatRegistrationWaveLabel(existing.registrationWave)}" menjadi "${formatRegistrationWaveLabel(updated.registrationWave)}"`,
       });
     }
     if (existing.initialPaymentStatus !== updated.initialPaymentStatus) {
@@ -1052,6 +1081,7 @@ export async function updateApplicantProcess(
   id: number,
   input: {
     currentStatus?: string;
+    registrationWave?: string | null;
     statusNote?: string;
     fileReturnStatus?: string;
     fileSubmittedDate?: string | null;
@@ -1083,12 +1113,20 @@ export async function updateApplicantProcess(
       .limit(1);
     if (!existing) return null;
 
+    const normalizedNextWave =
+      input.registrationWave !== undefined
+        ? normalizeRegistrationWave(input.registrationWave)
+        : undefined;
+
     const [updated] = await db.transaction(async (tx) => {
       const [row] = await tx
         .update(applicants)
         .set({
           ...(input.currentStatus !== undefined
             ? { currentStatus: input.currentStatus }
+            : {}),
+          ...(normalizedNextWave !== undefined
+            ? { registrationWave: normalizedNextWave }
             : {}),
           ...(input.fileReturnStatus !== undefined
             ? { fileReturnStatus: input.fileReturnStatus }
@@ -1178,6 +1216,14 @@ export async function updateApplicantProcess(
       ) {
         notesList.push(`Status pembayaran awal: ${input.initialPaymentStatus}`);
       }
+      if (
+        normalizedNextWave !== undefined &&
+        (existing.registrationWave ?? null) !== (normalizedNextWave ?? null)
+      ) {
+        notesList.push(
+          `Gelombang: ${formatRegistrationWaveLabel(existing.registrationWave)} -> ${formatRegistrationWaveLabel(normalizedNextWave)}`,
+        );
+      }
       if (input.statusNote?.trim()) {
         notesList.push(input.statusNote.trim());
       }
@@ -1244,11 +1290,38 @@ export async function updateApplicantProcess(
         description: `${userName} mengubah status penerimaan ${updated.fullName} (${updated.registrationNumber}) menjadi "${input.currentStatus}"`,
       });
     }
+    if (
+      normalizedNextWave !== undefined &&
+      (existing.registrationWave ?? null) !== (normalizedNextWave ?? null)
+    ) {
+      await logActivity({
+        userId,
+        userName,
+        action: 'UPDATE_REGISTRATION_WAVE',
+        entityType: 'APPLICANT',
+        entityId: id,
+        description: `${userName} mengubah gelombang pendaftaran ${updated.fullName} (${updated.registrationNumber}) dari "${formatRegistrationWaveLabel(existing.registrationWave)}" menjadi "${formatRegistrationWaveLabel(normalizedNextWave)}"`,
+      });
+    }
 
     return updated;
   } catch (error) {
     throw sanitizeDbError('memperbarui status proses SPMB', error);
   }
+}
+
+export async function updateApplicantWave(
+  id: number,
+  registrationWave: string | null,
+  userId: number,
+  userName: string,
+) {
+  return updateApplicantProcess(
+    id,
+    { registrationWave },
+    userId,
+    userName,
+  );
 }
 
 export async function updateApplicantStatus(
@@ -2258,6 +2331,7 @@ export async function listApplicants(filters: {
   status?: string;
   registrationPath?: string;
   registrationMode?: string;
+  registrationWave?: string;
   fileReturnStatus?: string;
   interviewStatus?: string;
   initialPaymentStatus?: string;
@@ -2291,6 +2365,16 @@ export async function listApplicants(filters: {
     }
     if (filters.registrationMode && filters.registrationMode !== 'all') {
       conditions.push(eq(applicants.registrationMode, filters.registrationMode));
+    }
+    if (filters.registrationWave && filters.registrationWave !== 'all') {
+      if (filters.registrationWave === REGISTRATION_WAVE_UNASSIGNED_KEY) {
+        conditions.push(or(isNull(applicants.registrationWave), eq(applicants.registrationWave, '')));
+      } else {
+        const normalizedWave = normalizeRegistrationWave(filters.registrationWave);
+        if (normalizedWave) {
+          conditions.push(eq(applicants.registrationWave, normalizedWave));
+        }
+      }
     }
     if (filters.fileReturnStatus && filters.fileReturnStatus !== 'all') {
       conditions.push(eq(applicants.fileReturnStatus, filters.fileReturnStatus));
@@ -2344,6 +2428,7 @@ export async function listApplicants(filters: {
         registrationNumber: applicants.registrationNumber,
         registrationDate: applicants.registrationDate,
         registrationMode: applicants.registrationMode,
+        registrationWave: applicants.registrationWave,
         fullName: applicants.fullName,
         gender: applicants.gender,
         nisn: applicants.nisn,
@@ -2431,6 +2516,28 @@ export async function listApplicants(filters: {
       txMap.set(tx.applicantId, list);
     }
 
+    const waveCountRows = await db
+      .select({
+        registrationWave: applicants.registrationWave,
+      })
+      .from(applicants)
+      .where(yearScopeCondition);
+
+    const waveCounts = {
+      total: waveCountRows.length,
+      wave1: 0,
+      wave2: 0,
+      wave3: 0,
+      unassigned: 0,
+    };
+    for (const row of waveCountRows) {
+      const w = normalizeRegistrationWave(row.registrationWave);
+      if (w === 'Gelombang 1') waveCounts.wave1 += 1;
+      else if (w === 'Gelombang 2') waveCounts.wave2 += 1;
+      else if (w === 'Gelombang 3') waveCounts.wave3 += 1;
+      else waveCounts.unassigned += 1;
+    }
+
     return {
       items: rows.map((r) => {
         const fin = computeApplicantFinance(
@@ -2456,6 +2563,7 @@ export async function listApplicants(filters: {
       pageSize,
       totalPages: Math.max(1, Math.ceil((totalRes[0]?.count ?? 0) / pageSize)),
       duplicateCount: dupGroups.filter((d) => d.cnt > 1).length,
+      waveCounts,
       filterOptions: {
         originSchools,
         districts,
@@ -2481,7 +2589,10 @@ const MONTH_LABELS_ID: Record<string, string> = {
   '12': 'Des',
 };
 
-export async function getDashboardStats(academicYearId?: number) {
+export async function getDashboardStats(
+  academicYearId?: number,
+  registrationWave?: string,
+) {
   try {
     const years = await ensureInitialAcademicYear();
     const targetYear =
@@ -2493,10 +2604,42 @@ export async function getDashboardStats(academicYearId?: number) {
       ? eq(applicants.academicYearId, targetYear.id)
       : undefined;
 
-    const yearApplicants = await db
+    const allYearApplicants = await db
       .select()
       .from(applicants)
       .where(yearCondition);
+
+    const waveCounts = {
+      total: allYearApplicants.length,
+      wave1: 0,
+      wave2: 0,
+      wave3: 0,
+      unassigned: 0,
+    };
+    for (const a of allYearApplicants) {
+      const w = normalizeRegistrationWave(a.registrationWave);
+      if (w === 'Gelombang 1') waveCounts.wave1 += 1;
+      else if (w === 'Gelombang 2') waveCounts.wave2 += 1;
+      else if (w === 'Gelombang 3') waveCounts.wave3 += 1;
+      else waveCounts.unassigned += 1;
+    }
+
+    const rawWaveFilter = (registrationWave || 'all').trim();
+    const selectedWave =
+      rawWaveFilter === REGISTRATION_WAVE_UNASSIGNED_KEY
+        ? REGISTRATION_WAVE_UNASSIGNED_KEY
+        : normalizeRegistrationWave(rawWaveFilter) || 'all';
+
+    const matchesSelectedWave = (raw?: string | null) => {
+      if (selectedWave === 'all') return true;
+      const w = normalizeRegistrationWave(raw);
+      if (selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY) return w === null;
+      return w === selectedWave;
+    };
+
+    const yearApplicants = allYearApplicants.filter((a) =>
+      matchesSelectedWave(a.registrationWave),
+    );
 
     const totalApplicants = yearApplicants.length;
     const totalMale = yearApplicants.filter((a) => a.gender === 'Laki-laki').length;
@@ -2620,11 +2763,14 @@ export async function getDashboardStats(academicYearId?: number) {
         academicYearId: applicants.academicYearId,
         gender: applicants.gender,
         currentStatus: applicants.currentStatus,
+        registrationWave: applicants.registrationWave,
       })
       .from(applicants);
 
     const crossYearChart = allYears.map((yr) => {
-      const list = allApplicantsBasic.filter((a) => a.academicYearId === yr.id);
+      const list = allApplicantsBasic.filter(
+        (a) => a.academicYearId === yr.id && matchesSelectedWave(a.registrationWave),
+      );
       return {
         yearCode: yr.code,
         total: list.length,
@@ -2652,6 +2798,7 @@ export async function getDashboardStats(academicYearId?: number) {
         originSchoolName: a.originSchoolName,
         registrationDate: a.registrationDate,
         registrationMode: a.registrationMode,
+        registrationWave: a.registrationWave,
         currentStatus: a.currentStatus,
         fileReturnStatus: a.fileReturnStatus,
         interviewStatus: a.interviewStatus,
@@ -2697,6 +2844,8 @@ export async function getDashboardStats(academicYearId?: number) {
 
     return {
       selectedYear: targetYear || null,
+      selectedWave,
+      waveCounts,
       kpi: {
         totalApplicants,
         totalMale,
@@ -3239,6 +3388,7 @@ export async function getTpaWorkspace(academicYearId?: number) {
           birthDate: applicants.birthDate,
           address: applicants.address,
           registrationPath: applicants.registrationPath,
+          registrationWave: applicants.registrationWave,
           currentStatus: applicants.currentStatus,
           interviewStatus: applicants.interviewStatus,
           interviewDate: applicants.interviewDate,
@@ -3300,6 +3450,7 @@ export async function getTpaWorkspace(academicYearId?: number) {
         birthDate: appRow.birthDate,
         address: appRow.address,
         registrationPath: appRow.registrationPath,
+        registrationWave: normalizeRegistrationWave(appRow.registrationWave),
         currentStatus: appRow.currentStatus,
         hasAttended,
         score,
@@ -3346,12 +3497,18 @@ export async function getTpaWorkspace(academicYearId?: number) {
           : null,
     };
 
+    const applicantById = new Map(applicantRows.map((row) => [row.id, row]));
+
     const history: TpaHistoryItem[] = historyRows.map((h) => ({
       id: h.id,
       academicYearId: h.academicYearId,
       applicantId: h.applicantId,
       applicantName: h.applicantName ?? null,
       registrationNumber: h.registrationNumber ?? null,
+      registrationWave:
+        h.applicantId != null
+          ? normalizeRegistrationWave(applicantById.get(h.applicantId)?.registrationWave)
+          : null,
       actionType: h.actionType,
       previousValue: h.previousValue ?? null,
       newValue: h.newValue,
@@ -3359,8 +3516,6 @@ export async function getTpaWorkspace(academicYearId?: number) {
       changedByName: h.changedByName,
       createdAt: h.createdAt.toISOString(),
     }));
-
-    const applicantById = new Map(applicantRows.map((row) => [row.id, row]));
 
     const announcements = announcementRows.map((a) => {
       const sortMode: TpaAnnouncementSortMode =
@@ -3375,6 +3530,9 @@ export async function getTpaWorkspace(academicYearId?: number) {
         const liveApp = applicantById.get(item.applicantId);
         return {
           ...item,
+          registrationWave: liveApp
+            ? normalizeRegistrationWave(liveApp.registrationWave)
+            : normalizeRegistrationWave(item.registrationWave),
           interviewStatus: liveApp ? liveApp.interviewStatus : (item.interviewStatus ?? null),
           interviewDate: liveApp ? (liveApp.interviewDate ?? null) : (item.interviewDate ?? null),
           interviewTime: liveApp ? (liveApp.interviewTime ?? null) : (item.interviewTime ?? null),
@@ -3873,6 +4031,7 @@ export async function createTpaAnnouncement(
         birthDate: appRow.birthDate,
         address: appRow.address,
         registrationPath: appRow.registrationPath,
+        registrationWave: normalizeRegistrationWave(appRow.registrationWave),
         score: sc?.score ?? null,
         passingScore: tpaSetting.passingScore,
         resultStatus: finalLabel,
@@ -4380,35 +4539,228 @@ export async function lookupPublicTpaApplicant(
   }
 }
 
-export async function lookupPublicAdmissionStatus(registrationNumberInput: string) {
+function normalizeNisnValue(value: string | null | undefined): string {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return '';
+  const digitsOnly = trimmed.replace(/\D/g, '');
+  return digitsOnly.length > 0 ? digitsOnly : trimmed.replace(/\s+/g, '').toLowerCase();
+}
+
+function verifyNisnMatch(storedNisn: string | null | undefined, inputNisn: string): boolean {
+  const storedNorm = normalizeNisnValue(storedNisn);
+  const inputNorm = normalizeNisnValue(inputNisn);
+  if (!storedNorm || !inputNorm) return false;
+  const storedDigest = crypto.createHash('sha256').update(storedNorm, 'utf8').digest();
+  const inputDigest = crypto.createHash('sha256').update(inputNorm, 'utf8').digest();
+  return crypto.timingSafeEqual(storedDigest, inputDigest);
+}
+
+interface VerifiedPublicApplicantRow {
+  applicant: {
+    id: number;
+    academicYearId: number;
+    registrationNumber: string;
+    fullName: string;
+    originSchoolName: string;
+    gender: string | null;
+    nisn: string | null;
+    birthPlace: string | null;
+    birthDate: string | null;
+    registrationPath: string;
+    registrationWave: string | null;
+    currentStatus: string;
+    fileReturnStatus: string;
+    interviewStatus: string;
+    interviewDate: string | null;
+    interviewTime: string | null;
+    interviewNotes: string | null;
+  };
+  year: {
+    id: number;
+    code: string;
+    name: string;
+  };
+}
+
+async function findVerifiedPublicApplicant(
+  registrationNumberInput: string,
+): Promise<
+  | { status: 'NOT_FOUND' }
+  | { status: 'OK'; row: VerifiedPublicApplicantRow }
+> {
+  const cleanReg = registrationNumberInput.trim().toUpperCase();
+  if (!cleanReg || cleanReg.length > 64) {
+    return { status: 'NOT_FOUND' };
+  }
+
+  const [row] = await db
+    .select({
+      applicant: {
+        id: applicants.id,
+        academicYearId: applicants.academicYearId,
+        registrationNumber: applicants.registrationNumber,
+        fullName: applicants.fullName,
+        originSchoolName: applicants.originSchoolName,
+        gender: applicants.gender,
+        nisn: applicants.nisn,
+        birthPlace: applicants.birthPlace,
+        birthDate: applicants.birthDate,
+        registrationPath: applicants.registrationPath,
+        registrationWave: applicants.registrationWave,
+        currentStatus: applicants.currentStatus,
+        fileReturnStatus: applicants.fileReturnStatus,
+        interviewStatus: applicants.interviewStatus,
+        interviewDate: applicants.interviewDate,
+        interviewTime: applicants.interviewTime,
+        interviewNotes: applicants.interviewNotes,
+      },
+      year: {
+        id: academicYears.id,
+        code: academicYears.code,
+        name: academicYears.name,
+      },
+    })
+    .from(applicants)
+    .innerJoin(academicYears, eq(academicYears.id, applicants.academicYearId))
+    .where(ilike(applicants.registrationNumber, cleanReg))
+    .limit(1);
+
+  if (!row) {
+    return { status: 'NOT_FOUND' };
+  }
+
+  return { status: 'OK', row };
+}
+
+async function findLatestPublishedAnnouncementForApplicant(
+  academicYearId: number,
+  applicantId: number,
+): Promise<{
+  announcement: typeof tpaAnnouncements.$inferSelect;
+  rankedItem: TpaAnnouncementSnapshotItem;
+} | null> {
+  const announcements = await db
+    .select()
+    .from(tpaAnnouncements)
+    .where(
+      and(
+        eq(tpaAnnouncements.academicYearId, academicYearId),
+        ne(tpaAnnouncements.documentType, 'BERITA_ACARA'),
+      ),
+    )
+    .orderBy(desc(tpaAnnouncements.createdAt), desc(tpaAnnouncements.id))
+    .limit(200);
+
+  for (const ann of announcements) {
+    const rawItems = Array.isArray(ann.snapshotItems) ? ann.snapshotItems : [];
+    if (!rawItems.some((item) => item && item.applicantId === applicantId)) {
+      continue;
+    }
+    const ranked = computeAnnouncementSnapshotWithRanks(
+      rawItems,
+      (ann.sortMode as TpaAnnouncementSortMode) || 'RANK_ASC',
+    );
+    const matched = ranked.find((item) => item.applicantId === applicantId);
+    if (matched) {
+      return { announcement: ann, rankedItem: matched };
+    }
+  }
+
+  return null;
+}
+
+function sanitizeSingleStudentSnapshotItem(
+  item: TpaAnnouncementSnapshotItem,
+  applicant: VerifiedPublicApplicantRow['applicant'],
+  showScores: boolean,
+): TpaAnnouncementSnapshotItem {
+  return {
+    applicantId: applicant.id,
+    registrationNumber: applicant.registrationNumber,
+    fullName: item.fullName || applicant.fullName,
+    originSchoolName: item.originSchoolName || applicant.originSchoolName,
+    gender: item.gender ?? applicant.gender ?? null,
+    nisn: item.nisn ?? applicant.nisn ?? null,
+    birthPlace: item.birthPlace ?? applicant.birthPlace ?? null,
+    birthDate: item.birthDate ?? applicant.birthDate ?? null,
+    address: null,
+    registrationPath: item.registrationPath ?? applicant.registrationPath ?? null,
+    score: showScores ? (item.score ?? null) : null,
+    rank: showScores ? (item.rank ?? null) : null,
+    passingScore: item.passingScore,
+    resultStatus: item.resultStatus,
+    isManualOverride: Boolean(item.isManualOverride),
+    interviewStatus: applicant.interviewStatus ?? item.interviewStatus ?? null,
+    interviewDate: applicant.interviewDate ?? item.interviewDate ?? null,
+    interviewTime: applicant.interviewTime ?? item.interviewTime ?? null,
+    interviewNotes: applicant.interviewNotes ?? item.interviewNotes ?? null,
+  };
+}
+
+function buildPublicLetterSettings(
+  settingsRow: typeof schoolSettings.$inferSelect,
+  ann: typeof tpaAnnouncements.$inferSelect,
+): PublicLetterSettings {
+  const rawSig = extractSignatureAssetsFromFeeConfig(settingsRow.feeConfig);
+  const principalSigActive = Boolean(
+    rawSig.principalSignatureActive && rawSig.principalSignatureData,
+  );
+  const officialStampActive = Boolean(
+    rawSig.officialStampActive && rawSig.officialStampData,
+  );
+  return {
+    schoolName: settingsRow.schoolName,
+    appName: settingsRow.appName,
+    tagline: settingsRow.tagline,
+    logoData: settingsRow.logoData ?? null,
+    address: settingsRow.address,
+    phone: settingsRow.phone,
+    email: settingsRow.email,
+    principalName: ann.principalName || settingsRow.principalName,
+    principalNip: ann.principalNip ?? settingsRow.principalNip ?? null,
+    signatureAssets: {
+      principalSignatureData: principalSigActive ? rawSig.principalSignatureData : null,
+      principalSignatureActive: principalSigActive,
+      officialStampData: officialStampActive ? rawSig.officialStampData : null,
+      officialStampActive,
+      officialStampConfig: rawSig.officialStampConfig,
+      secretarySignatureData: null,
+      secretarySignatureActive: false,
+      secretaryStampData: null,
+      secretaryStampActive: false,
+      treasurerSignatureData: null,
+      treasurerSignatureActive: false,
+      treasurerStampData: null,
+      treasurerStampActive: false,
+    },
+  };
+}
+
+export async function lookupPublicAdmissionStatus(
+  registrationNumberInput: string,
+): Promise<
+  | { status: 'NOT_FOUND' }
+  | { status: 'OK'; data: PublicAdmissionStatusResponse }
+> {
   try {
-    const cleanReg = registrationNumberInput.trim().toUpperCase();
-    if (!cleanReg || cleanReg.length > 64) return null;
+    const verified = await findVerifiedPublicApplicant(registrationNumberInput);
+    if (verified.status !== 'OK') return verified;
 
-    const [row] = await db
-      .select({
-        applicant: applicants,
-        year: academicYears,
-      })
-      .from(applicants)
-      .innerJoin(academicYears, eq(academicYears.id, applicants.academicYearId))
-      .where(ilike(applicants.registrationNumber, cleanReg))
-      .limit(1);
-
-    if (!row) return null;
-
-    const [scoreRows, announcements] = await Promise.all([
+    const { row } = verified;
+    const [scoreRows, latestPublished] = await Promise.all([
       db
-        .select()
+        .select({
+          hasAttended: applicantTpaScores.hasAttended,
+          score: applicantTpaScores.score,
+          testDate: applicantTpaScores.testDate,
+        })
         .from(applicantTpaScores)
         .where(eq(applicantTpaScores.applicantId, row.applicant.id))
         .limit(1),
-      db
-        .select()
-        .from(tpaAnnouncements)
-        .where(eq(tpaAnnouncements.academicYearId, row.applicant.academicYearId))
-        .orderBy(desc(tpaAnnouncements.createdAt))
-        .limit(50),
+      findLatestPublishedAnnouncementForApplicant(
+        row.applicant.academicYearId,
+        row.applicant.id,
+      ),
     ]);
 
     const scoreRow = scoreRows[0];
@@ -4416,45 +4768,115 @@ export async function lookupPublicAdmissionStatus(registrationNumberInput: strin
       scoreRow?.hasAttended || (scoreRow?.score !== null && scoreRow?.score !== undefined),
     );
 
-    let publishedTpaResult: {
-      announcementNumber: string;
-      announcementDate: string;
-      resultStatus: string;
-      score: number | null;
-    } | null = null;
-
-    for (const ann of announcements) {
-      const items = Array.isArray(ann.snapshotItems) ? ann.snapshotItems : [];
-      const found = items.find((item) => item.applicantId === row.applicant.id);
-      if (found) {
-        publishedTpaResult = {
-          announcementNumber: ann.announcementNumber,
-          announcementDate: ann.announcementDate,
-          resultStatus: found.resultStatus,
-          score: ann.showScores !== false ? found.score : null,
-        };
-        break;
-      }
+    let publishedTpaResult: PublicPublishedTpaResult | null = null;
+    if (latestPublished) {
+      const { announcement: ann, rankedItem } = latestPublished;
+      const showScores = ann.showScores !== false;
+      publishedTpaResult = {
+        announcementId: ann.id,
+        announcementNumber: ann.announcementNumber,
+        announcementDate: ann.announcementDate,
+        announcementType: ann.announcementType as TpaAnnouncementType,
+        documentType: ann.documentType as TpaDocumentType,
+        showScores,
+        resultStatus: rankedItem.resultStatus,
+        score: showScores ? (rankedItem.score ?? null) : null,
+        passingScore: rankedItem.passingScore ?? ann.passingScoreSnapshot,
+        rank: showScores ? (rankedItem.rank ?? null) : null,
+      };
     }
 
+    const normalizedWave = normalizeRegistrationWave(row.applicant.registrationWave);
+
     return {
-      registrationNumber: row.applicant.registrationNumber,
-      fullName: row.applicant.fullName,
-      originSchoolName: row.applicant.originSchoolName,
-      academicYearCode: row.year.code,
-      academicYearName: row.year.name,
-      registrationPath: row.applicant.registrationPath,
-      currentStatus: row.applicant.currentStatus,
-      fileReturnStatus: row.applicant.fileReturnStatus,
-      interviewStatus: row.applicant.interviewStatus,
-      interviewDate: row.applicant.interviewDate ?? null,
-      interviewTime: row.applicant.interviewTime ?? null,
-      interviewNotes: row.applicant.interviewNotes ?? null,
-      tpaAttendanceStatus: hasAttendedTpa ? 'Sudah Mengikuti TPA' : 'Belum Mengikuti TPA',
-      publishedTpaResult,
+      status: 'OK',
+      data: {
+        registrationNumber: row.applicant.registrationNumber,
+        fullName: row.applicant.fullName,
+        originSchoolName: row.applicant.originSchoolName,
+        academicYearCode: row.year.code,
+        academicYearName: row.year.name,
+        registrationWave: normalizedWave,
+        registrationWaveLabel: formatRegistrationWaveLabel(normalizedWave),
+        registrationPath: row.applicant.registrationPath,
+        currentStatus: row.applicant.currentStatus,
+        fileReturnStatus: row.applicant.fileReturnStatus,
+        interviewStatus: row.applicant.interviewStatus,
+        interviewDate: row.applicant.interviewDate ?? null,
+        interviewTime: row.applicant.interviewTime ?? null,
+        interviewNotes: row.applicant.interviewNotes ?? null,
+        tpaAttendanceStatus: hasAttendedTpa ? 'Sudah Mengikuti TPA' : 'Belum Mengikuti TPA',
+        tpaTestDate: scoreRow?.testDate ?? null,
+        publishedTpaResult,
+      },
     };
   } catch (error) {
     throw sanitizeDbError('memeriksa status pendaftaran SPMB', error);
+  }
+}
+
+export async function lookupPublicTpaAnnouncementLetter(
+  registrationNumberInput: string,
+): Promise<
+  | { status: 'NOT_FOUND' }
+  | { status: 'ANNOUNCEMENT_NOT_FOUND' }
+  | { status: 'OK'; data: PublicTpaAnnouncementLetterResponse }
+> {
+  try {
+    const verified = await findVerifiedPublicApplicant(registrationNumberInput);
+    if (verified.status !== 'OK') return verified;
+
+    const { row } = verified;
+    const [latestPublished, settingsRow] = await Promise.all([
+      findLatestPublishedAnnouncementForApplicant(
+        row.applicant.academicYearId,
+        row.applicant.id,
+      ),
+      ensureSchoolSettings(),
+    ]);
+
+    if (!latestPublished) {
+      return { status: 'ANNOUNCEMENT_NOT_FOUND' };
+    }
+
+    const { announcement: ann, rankedItem } = latestPublished;
+    const showScores = ann.showScores !== false;
+    const singleItem = sanitizeSingleStudentSnapshotItem(
+      rankedItem,
+      row.applicant,
+      showScores,
+    );
+    const normalizedWave = normalizeRegistrationWave(row.applicant.registrationWave);
+
+    return {
+      status: 'OK',
+      data: {
+        registrationNumber: row.applicant.registrationNumber,
+        fullName: row.applicant.fullName,
+        registrationWave: normalizedWave,
+        registrationWaveLabel: formatRegistrationWaveLabel(normalizedWave),
+        announcement: {
+          id: ann.id,
+          announcementNumber: ann.announcementNumber,
+          announcementDate: ann.announcementDate,
+          academicYearId: ann.academicYearId,
+          academicYearCode: ann.academicYearCode,
+          announcementType: ann.announcementType as TpaAnnouncementType,
+          documentType: 'INDIVIDUAL',
+          showScores,
+          sortMode: (ann.sortMode as TpaAnnouncementSortMode) || 'RANK_ASC',
+          participantCount: 1,
+          passingScoreSnapshot: ann.passingScoreSnapshot,
+          principalName: ann.principalName || settingsRow.principalName,
+          principalNip: ann.principalNip ?? settingsRow.principalNip ?? null,
+          notes: ann.notes ?? null,
+          snapshotItems: [singleItem],
+        },
+        letterSettings: buildPublicLetterSettings(settingsRow, ann),
+      },
+    };
+  } catch (error) {
+    throw sanitizeDbError('memuat surat pengumuman resmi TPA', error);
   }
 }
 

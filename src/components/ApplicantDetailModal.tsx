@@ -1,15 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import {
   AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CloudUpload,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   FileText,
-  Mail,
+  FolderCheck,
+  Loader2,
   Printer,
+  RefreshCw,
   Save,
+  ShieldCheck,
   Upload,
   Wallet,
   X,
@@ -24,10 +31,17 @@ import {
 } from '../lib/api.ts';
 import {
   formatInitialPaymentStatusLabel,
+  formatRegistrationWaveLabel,
   getDocumentTypeLabel,
   INITIAL_PAYMENT_STATUS_OPTIONS,
+  normalizeRegistrationWave,
   normalizeReligion,
+  REGISTRATION_WAVES,
 } from '../lib/constants.ts';
+import type {
+  ApplicantDocumentDriveItemStatus,
+  ApplicantDriveStatusResponse,
+} from '../lib/googleWorkspaceTypes.ts';
 import { loadLogoDataUrlForPdf } from '../lib/logoAsset.ts';
 import {
   downloadApplicantPaymentPdf,
@@ -36,18 +50,16 @@ import {
 import {
   getJsPdfImageFormat,
   loadImageDimensions,
+  prepareImageForSharpRender,
   resolveActiveSignatureAssets,
 } from '../lib/signatureAssets.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { SchoolLogo } from './SchoolLogo.tsx';
-import { GmailComposeModal, GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
+import { GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
 import { useMobileBackGuard } from '../hooks/useMobileBackGuard.ts';
 import {
-  connectGoogleWorkspacePopup,
-  getWorkspaceAccessToken,
-} from '../lib/googleWorkspaceAuth.ts';
-import {
-  connectWorkspaceAccountOnServer,
+  downloadPrivateDriveFile,
+  fetchApplicantDriveStatus,
   uploadApplicantBundleToDrive,
 } from '../lib/workspaceClient.ts';
 
@@ -95,13 +107,21 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
   const [processTab, setProcessTab] = useState<'PENERIMAAN' | 'BERKAS' | 'WAWANCARA' | 'PEMBAYARAN'>('BERKAS');
   const [savingProcess, setSavingProcess] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<ApplicantDocument | null>(null);
-  const [driveConfirmOpen, setDriveConfirmOpen] = useState(false);
+  const [driveConfirmTarget, setDriveConfirmTarget] = useState<
+    | { mode: 'ALL' }
+    | { mode: 'SINGLE'; documentType: string; fileName: string; isReplacement: boolean }
+    | null
+  >(null);
   const [uploadingDrive, setUploadingDrive] = useState(false);
+  const [driveStatus, setDriveStatus] = useState<ApplicantDriveStatusResponse | null>(null);
+  const [loadingDriveStatus, setLoadingDriveStatus] = useState(false);
+  const [downloadingDriveId, setDownloadingDriveId] = useState<string | null>(null);
+  const [showSupersededDocs, setShowSupersededDocs] = useState(false);
   const [docsModalOpen, setDocsModalOpen] = useState(false);
-  const [gmailModalOpen, setGmailModalOpen] = useState(false);
 
   // Local editable process states synchronized when applicant opens
   const [currentStatus, setCurrentStatus] = useState('');
+  const [registrationWave, setRegistrationWave] = useState('');
   const [statusNote, setStatusNote] = useState('');
 
   const [fileReturnStatus, setFileReturnStatus] = useState('Belum kembali');
@@ -125,9 +145,27 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
   const [initialPaymentProofData, setInitialPaymentProofData] = useState<string | null>(null);
   const [initialPaymentProofName, setInitialPaymentProofName] = useState<string | null>(null);
 
+  const applicantId = applicant?.id ?? null;
+
+  const loadDriveStatus = useCallback(async (targetId: number) => {
+    setLoadingDriveStatus(true);
+    try {
+      const status = await fetchApplicantDriveStatus(targetId);
+      setDriveStatus(status);
+    } catch {
+      // Non-blocking: user can still view PostgreSQL docs even if Workspace status fails
+    } finally {
+      setLoadingDriveStatus(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (!applicant) return;
+    if (!applicant) {
+      setDriveStatus(null);
+      return;
+    }
     setCurrentStatus(applicant.currentStatus);
+    setRegistrationWave(normalizeRegistrationWave(applicant.registrationWave) || '');
     setStatusNote('');
 
     setFileReturnStatus(applicant.fileReturnStatus || 'Belum kembali');
@@ -150,7 +188,9 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
     setInitialPaymentVerifierName(applicant.initialPaymentVerifierName || user.fullName);
     setInitialPaymentProofData(applicant.initialPaymentProofData || null);
     setInitialPaymentProofName(applicant.initialPaymentProofName || null);
-  }, [applicant, user.fullName]);
+
+    void loadDriveStatus(applicant.id);
+  }, [applicant, user.fullName, loadDriveStatus]);
 
   useMobileBackGuard(
     Boolean(previewDoc),
@@ -165,6 +205,19 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
 
   if (!applicant) return null;
 
+  const canBackupDocsToDrive = Boolean(
+    user.role === 'ADMINISTRATOR' ||
+      user.permissions.canVerifyApplicant ||
+      user.permissions.canEditApplicant ||
+      user.permissions.canCreateApplicant ||
+      user.permissions.canManageSettings,
+  );
+  const canDownloadDriveFiles = Boolean(
+    canBackupDocsToDrive ||
+      user.permissions.canViewReports ||
+      user.permissions.canExportReports,
+  );
+
   const handleSaveProcess = async () => {
     setSavingProcess(true);
     try {
@@ -172,6 +225,7 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
         method: 'PATCH',
         body: JSON.stringify({
           currentStatus,
+          registrationWave: registrationWave || null,
           statusNote: statusNote || undefined,
           fileReturnStatus,
           fileSubmittedDate: fileSubmittedDate || null,
@@ -228,27 +282,59 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
   };
 
   const handleConfirmUploadDrive = async () => {
+    if (!driveConfirmTarget) return;
     setUploadingDrive(true);
     try {
-      if (!getWorkspaceAccessToken()) {
-        await connectGoogleWorkspacePopup();
-        await connectWorkspaceAccountOnServer();
+      const res =
+        driveConfirmTarget.mode === 'SINGLE'
+          ? await uploadApplicantBundleToDrive(applicant.id, {
+              documentTypes: [driveConfirmTarget.documentType],
+              includeBiodataSummary: false,
+            })
+          : await uploadApplicantBundleToDrive(applicant.id);
+
+      setDriveConfirmTarget(null);
+      if (applicantId) {
+        await loadDriveStatus(applicantId);
       }
-      const res = await uploadApplicantBundleToDrive(applicant.id);
-      setDriveConfirmOpen(false);
+
+      const parts: string[] = [];
+      if (res.newCount > 0) parts.push(`${res.newCount} file baru diunggah`);
+      if (res.replacedCount > 0) parts.push(`${res.replacedCount} file diperbarui (arsip lama tetap aman)`);
+      if (res.skippedCount > 0) parts.push(`${res.skippedCount} file identik dilewati (anti-duplikasi)`);
+
       onToast(
         'success',
-        'Berkas Tersimpan di Google Drive',
-        `${res.uploadedCount} file biodata & lampiran ${applicant.fullName} berhasil diunggah ke folder privat.`,
+        'Sinkronisasi Google Drive Selesai',
+        parts.length > 0
+          ? `${parts.join(', ')} untuk ${applicant.fullName}.`
+          : `Berkas ${applicant.fullName} sudah sinkron di folder privat Google Drive.`,
       );
     } catch (err) {
       onToast(
         'error',
         'Gagal Unggah ke Google Drive',
-        err instanceof Error ? err.message : undefined,
+        err instanceof Error
+          ? `${err.message} Dokumen asli di database PostgreSQL tetap aman.`
+          : 'Dokumen asli di database PostgreSQL tetap aman.',
       );
     } finally {
       setUploadingDrive(false);
+    }
+  };
+
+  const handleDownloadFromDrive = async (driveFileId: string, fileName: string) => {
+    setDownloadingDriveId(driveFileId);
+    try {
+      await downloadPrivateDriveFile(driveFileId, fileName, { mode: 'download' });
+    } catch (err) {
+      onToast(
+        'error',
+        'Gagal Mengunduh dari Google Drive',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setDownloadingDriveId(null);
     }
   };
 
@@ -347,7 +433,8 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
 
     const drawAsset = async (dataUrl: string | null, cx: number, topY: number, maxW: number, maxH: number) => {
       if (!dataUrl) return;
-      const dims = await loadImageDimensions(dataUrl);
+      const renderUrl = (await prepareImageForSharpRender(dataUrl, 'signature')) || dataUrl;
+      const dims = await loadImageDimensions(renderUrl);
       let w = maxW;
       let h = maxH;
       if (dims && dims.width > 0 && dims.height > 0) {
@@ -356,17 +443,23 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
         h = dims.height * ratio;
       }
       try {
-        doc.addImage(dataUrl, getJsPdfImageFormat(dataUrl), cx - w / 2, topY + (maxH - h) / 2, w, h);
+        doc.addImage(
+          renderUrl,
+          getJsPdfImageFormat(renderUrl),
+          cx - w / 2,
+          topY + (maxH - h) / 2,
+          w,
+          h,
+          undefined,
+          'NONE',
+        );
       } catch {
         // skip
       }
     };
 
-    if (activeSig.officialStampData) {
-      await drawAsset(activeSig.officialStampData, 134, y + 11, 18, 18);
-    }
     if (activeSig.treasurerSignatureData) {
-      await drawAsset(activeSig.treasurerSignatureData, 148, y + 12, 34, 15);
+      await drawAsset(activeSig.treasurerSignatureData, 148, y + 11, 44, 18);
     }
 
     doc.text('( ........................................ )', 22, y + 30);
@@ -461,32 +554,26 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
                 <span>Edit Lengkap</span>
               </button>
             )}
-            {(user.permissions.canVerifyApplicant || user.role === 'ADMINISTRATOR') && (
+            {canBackupDocsToDrive && (
               <>
                 <button
                   type="button"
-                  onClick={() => setDriveConfirmOpen(true)}
+                  onClick={() => setDriveConfirmTarget({ mode: 'ALL' })}
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
                 >
                   <CloudUpload className="h-3.5 w-3.5" />
                   <span>Simpan ke Drive</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDocsModalOpen(true)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>Google Docs</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGmailModalOpen(true)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-200/50 bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500/35"
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  <span>Kirim Gmail</span>
-                </button>
+                {(user.permissions.canVerifyApplicant || user.role === 'ADMINISTRATOR') && (
+                  <button
+                    type="button"
+                    onClick={() => setDocsModalOpen(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>Google Docs</span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -747,7 +834,7 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
               )}
 
               {processTab === 'PENERIMAAN' && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="block text-[11px] font-semibold mb-1">Status Penerimaan</label>
                     <select
@@ -758,6 +845,21 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
                       {STATUS_OPTIONS.map((st) => (
                         <option key={st} value={st}>
                           {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1">Gelombang Pendaftaran</label>
+                    <select
+                      value={registrationWave}
+                      onChange={(e) => setRegistrationWave(e.target.value)}
+                      className="w-full rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#102A56] dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-100"
+                    >
+                      <option value="">Belum Ditetapkan</option>
+                      {REGISTRATION_WAVES.map((w) => (
+                        <option key={w} value={w}>
+                          {w}
                         </option>
                       ))}
                     </select>
@@ -900,6 +1002,14 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
                   <dd className="font-semibold text-right">{applicant.registrationMode}</dd>
                 </div>
                 <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500">Gelombang Pendaftaran</dt>
+                  <dd className="text-right">
+                    <span className="inline-block rounded-md bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[11px] font-semibold text-[#102A56] dark:bg-blue-950/60 dark:border-blue-900 dark:text-blue-200">
+                      {formatRegistrationWaveLabel(applicant.registrationWave)}
+                    </span>
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
                   <dt className="text-slate-500">Jenis Kelamin</dt>
                   <dd className="text-right">{applicant.gender}</dd>
                 </div>
@@ -1016,57 +1126,292 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
             </div>
           </div>
 
-          {/* Documents Gallery */}
+          {/* Documents Gallery + Google Drive Sync Status */}
           <div className="space-y-3 rounded-xl border border-[#E2E8F0] p-4 dark:border-slate-800">
-            <h4 className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA]">
-              Dokumen Persyaratan & Piagam Terlampir ({applicant.documents.length})
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA]">
+                  Dokumen Persyaratan & Piagam Terlampir ({applicant.documents.length})
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  File asli tersimpan di database PostgreSQL; salinan privat dicadangkan ke folder Google Drive{' '}
+                  <span className="font-mono font-semibold text-[#102A56] dark:text-slate-200">
+                    DOKUMEN PERSYARATAN / {driveStatus?.applicantFolderName || `${applicant.registrationNumber} - ${applicant.fullName}`}
+                  </span>
+                  .
+                </p>
+              </div>
+              <div className="no-print flex flex-wrap items-center gap-2">
+                {driveStatus && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold ${
+                      driveStatus.storageAudit.backedUpActiveCount === applicant.documents.length &&
+                      applicant.documents.length > 0 &&
+                      driveStatus.storageAudit.changedSinceBackupCount === 0
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    }`}
+                  >
+                    <FolderCheck className="h-3.5 w-3.5" />
+                    <span>
+                      {driveStatus.storageAudit.backedUpActiveCount}/{applicant.documents.length} di Drive
+                    </span>
+                  </span>
+                )}
+                {driveStatus?.applicantFolderUrl && (
+                  <a
+                    href={driveStatus.applicantFolderUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#102A56] hover:bg-[#DBEAFE] dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200"
+                  >
+                    <span>Folder Drive</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  disabled={loadingDriveStatus}
+                  onClick={() => loadDriveStatus(applicant.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingDriveStatus ? 'animate-spin' : ''}`} />
+                  <span>Cek Status</span>
+                </button>
+                {canBackupDocsToDrive && applicant.documents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDriveConfirmTarget({ mode: 'ALL' })}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#102A56] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#173B7A]"
+                  >
+                    <CloudUpload className="h-3 w-3 text-[#DBEAFE]" />
+                    <span>Sinkronkan Semua ke Drive</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {driveStatus?.driveAutoUploadDocs &&
+              (driveStatus.storageAudit.unbackedCount > 0 ||
+                driveStatus.storageAudit.changedSinceBackupCount > 0 ||
+                driveStatus.storageAudit.needsReuploadCount > 0) && (
+                <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      Pengingat Backup Drive: Terdapat{' '}
+                      <strong>
+                        {driveStatus.storageAudit.unbackedCount +
+                          driveStatus.storageAudit.changedSinceBackupCount +
+                          driveStatus.storageAudit.needsReuploadCount}
+                      </strong>{' '}
+                      dokumen yang belum disalin atau mengalami perubahan. Pengunggahan tetap memerlukan konfirmasi petugas.
+                    </span>
+                  </div>
+                </div>
+              )}
+
             {applicant.documents.length === 0 ? (
               <p className="text-xs text-slate-500">Belum ada dokumen yang diunggah.</p>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {applicant.documents.map((doc, idx) => (
-                  <div
-                    key={`${doc.documentType}-${idx}`}
-                    className="rounded-xl border border-[#E2E8F0] p-3 dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-bold text-[#102A56] dark:text-slate-200 truncate">
-                        {getDocumentTypeLabel(doc.documentType)}
-                      </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewDoc(doc)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#102A56] hover:underline dark:text-slate-200"
-                        >
-                          <Eye className="h-3 w-3 text-[#2563EB]" />
-                          <span>Lihat</span>
-                        </button>
-                        <a
-                          href={doc.fileData}
-                          download={doc.fileName}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline dark:text-[#60A5FA]"
-                        >
-                          <Download className="h-3 w-3" />
-                          <span>Unduh</span>
-                        </a>
+                {applicant.documents.map((doc, idx) => {
+                  const driveDoc: ApplicantDocumentDriveItemStatus | undefined =
+                    driveStatus?.documents.find((d) => d.documentType === doc.documentType);
+                  const statusCode = driveDoc?.driveStatus || 'BELUM_DIUNGGAH';
+                  const statusBadge =
+                    statusCode === 'TERSIMPAN_DI_DRIVE'
+                      ? {
+                          label: 'Tersimpan di Drive',
+                          cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+                        }
+                      : statusCode === 'PERUBAHAN_BELUM_DIUNGGAH'
+                        ? {
+                            label: 'Diubah (Belum di Drive)',
+                            cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+                          }
+                        : statusCode === 'PERLU_UNGGAH_ULANG'
+                          ? {
+                              label: 'Perlu Unggah Ulang',
+                              cls: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+                            }
+                          : {
+                              label: 'Hanya di PostgreSQL',
+                              cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+                            };
+                  const canSyncSingle =
+                    canBackupDocsToDrive && statusCode !== 'TERSIMPAN_DI_DRIVE';
+
+                  return (
+                    <div
+                      key={`${doc.documentType}-${idx}`}
+                      className="flex flex-col justify-between gap-2 rounded-xl border border-[#E2E8F0] p-3 dark:border-slate-800"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-xs font-bold text-[#102A56] dark:text-slate-200 truncate">
+                            {getDocumentTypeLabel(doc.documentType)}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDoc(doc)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#102A56] hover:underline dark:text-slate-200"
+                            >
+                              <Eye className="h-3 w-3 text-[#2563EB]" />
+                              <span>Lihat</span>
+                            </button>
+                            <a
+                              href={doc.fileData}
+                              download={doc.fileName}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline dark:text-[#60A5FA]"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>Unduh</span>
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold ${statusBadge.cls}`}
+                          >
+                            {statusCode === 'TERSIMPAN_DI_DRIVE' && (
+                              <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            )}
+                            <span>{statusBadge.label}</span>
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {Math.max(1, Math.round((doc.fileSize || 0) / 1024))} KB
+                          </span>
+                        </div>
+
+                        {doc.mimeType.startsWith('image/') ? (
+                          <img
+                            src={doc.fileData}
+                            alt={doc.fileName}
+                            className="h-28 w-full rounded-lg object-cover border border-slate-100 dark:border-slate-800"
+                          />
+                        ) : (
+                          <div className="flex h-28 flex-col items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-500 dark:bg-slate-800/50">
+                            <FileText className="h-6 w-6 text-[#2563EB] mb-1" />
+                            <span className="truncate max-w-[160px] px-2">{doc.fileName}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="no-print flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
+                        {driveDoc?.driveFileId && canDownloadDriveFiles ? (
+                          <button
+                            type="button"
+                            disabled={downloadingDriveId === driveDoc.driveFileId}
+                            onClick={() =>
+                              handleDownloadFromDrive(
+                                driveDoc.driveFileId!,
+                                driveDoc.driveFileName || doc.fileName,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[10px] font-semibold text-[#102A56] hover:bg-[#DBEAFE] disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200"
+                          >
+                            {downloadingDriveId === driveDoc.driveFileId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Download className="h-3 w-3 text-[#2563EB]" />
+                            )}
+                            <span>Unduh dari Drive</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 truncate">
+                            Format asli: {doc.mimeType}
+                          </span>
+                        )}
+
+                        {canSyncSingle ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDriveConfirmTarget({
+                                mode: 'SINGLE',
+                                documentType: doc.documentType,
+                                fileName: doc.fileName,
+                                isReplacement:
+                                  statusCode === 'PERUBAHAN_BELUM_DIUNGGAH' ||
+                                  statusCode === 'PERLU_UNGGAH_ULANG',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#102A56] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#173B7A]"
+                          >
+                            <CloudUpload className="h-3 w-3" />
+                            <span>
+                              {statusCode === 'PERUBAHAN_BELUM_DIUNGGAH'
+                                ? 'Perbarui di Drive'
+                                : statusCode === 'PERLU_UNGGAH_ULANG'
+                                  ? 'Unggah Ulang'
+                                  : 'Backup ke Drive'}
+                            </span>
+                          </button>
+                        ) : statusCode === 'TERSIMPAN_DI_DRIVE' ? (
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            Sinkron (Anti-duplikasi)
+                          </span>
+                        ) : null}
                       </div>
                     </div>
-                    {doc.mimeType.startsWith('image/') ? (
-                      <img
-                        src={doc.fileData}
-                        alt={doc.fileName}
-                        className="h-28 w-full rounded-lg object-cover border border-slate-100 dark:border-slate-800"
-                      />
-                    ) : (
-                      <div className="flex h-28 flex-col items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-500 dark:bg-slate-800/50">
-                        <FileText className="h-6 w-6 text-[#2563EB] mb-1" />
-                        <span className="truncate max-w-[160px] px-2">{doc.fileName}</span>
+                  );
+                })}
+              </div>
+            )}
+
+            {driveStatus && driveStatus.supersededDocuments.length > 0 && (
+              <div className="no-print border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowSupersededDocs((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 hover:text-[#102A56] dark:text-slate-300"
+                >
+                  {showSupersededDocs ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    Arsip Versi Dokumen Sebelumnya di Google Drive ({driveStatus.supersededDocuments.length})
+                  </span>
+                </button>
+                {showSupersededDocs && (
+                  <div className="mt-2 space-y-1.5">
+                    {driveStatus.supersededDocuments.map((oldDoc) => (
+                      <div
+                        key={oldDoc.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/40"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-[#102A56] dark:text-slate-200">
+                            {getDocumentTypeLabel(oldDoc.documentType)}
+                          </span>{' '}
+                          <span className="text-slate-500">— {oldDoc.driveFileName}</span>
+                          <p className="text-[10px] text-slate-400">
+                            Diunggah {new Date(oldDoc.uploadedAt).toLocaleString('id-ID')} oleh{' '}
+                            {oldDoc.uploadedByName || 'Petugas'} (dipertahankan sebagai arsip lama)
+                          </p>
+                        </div>
+                        {canDownloadDriveFiles && (
+                          <button
+                            type="button"
+                            disabled={downloadingDriveId === oldDoc.driveFileId}
+                            onClick={() =>
+                              handleDownloadFromDrive(oldDoc.driveFileId, oldDoc.driveFileName)
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Unduh Arsip Lama</span>
+                          </button>
+                        )}
                       </div>
-                    )}
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
           </div>
@@ -1174,15 +1519,33 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
       )}
 
       <ConfirmDialog
-        open={driveConfirmOpen}
-        title="Simpan Dokumen Pendaftar ke Google Drive?"
-        message={`Seluruh lampiran (${applicant.documents.length} dokumen), biodata pendaftaran, dan bukti pembayaran awal milik ${applicant.fullName} (${applicant.registrationNumber}) akan disalin secara privat ke Google Drive sekolah.`}
+        open={driveConfirmTarget !== null}
+        title={
+          driveConfirmTarget?.mode === 'SINGLE'
+            ? driveConfirmTarget.isReplacement
+              ? `Perbarui ${getDocumentTypeLabel(driveConfirmTarget.documentType)} di Google Drive?`
+              : `Backup ${getDocumentTypeLabel(driveConfirmTarget.documentType)} ke Google Drive?`
+            : 'Simpan Dokumen Pendaftar ke Google Drive?'
+        }
+        message={
+          driveConfirmTarget?.mode === 'SINGLE'
+            ? `File "${driveConfirmTarget.fileName}" milik ${applicant.fullName} (${applicant.registrationNumber}) akan diunggah dengan format dan kualitas asli ke folder privat DOKUMEN PERSYARATAN / ${driveStatus?.applicantFolderName || `${applicant.registrationNumber} - ${applicant.fullName}`}.${
+                driveConfirmTarget.isReplacement
+                  ? ' Versi file lama di Drive tetap dipertahankan dan referensi aktif diperbarui ke versi terbaru.'
+                  : ''
+              } File bersifat privat (tanpa tautan publik).`
+            : `Seluruh dokumen persyaratan (${applicant.documents.length} lampiran)${
+                driveStatus
+                  ? ` — ${driveStatus.storageAudit.unbackedCount + driveStatus.storageAudit.changedSinceBackupCount + driveStatus.storageAudit.needsReuploadCount} belum sinkron, ${driveStatus.storageAudit.backedUpActiveCount} sudah identik (otomatis dilewati agar tidak duplikat)`
+                  : ''
+              }, ringkasan biodata, dan bukti pembayaran awal milik ${applicant.fullName} (${applicant.registrationNumber}) akan dicadangkan secara privat ke folder DOKUMEN PERSYARATAN (${driveStatus?.applicantFolderName || `${applicant.registrationNumber} - ${applicant.fullName}`}) dan PEMBAYARAN. Tidak ada tautan publik yang dibuat.`
+        }
         confirmLabel="Ya, Unggah ke Drive"
         danger={false}
         loading={uploadingDrive}
         onConfirm={handleConfirmUploadDrive}
         onCancel={() => {
-          if (!uploadingDrive) setDriveConfirmOpen(false);
+          if (!uploadingDrive) setDriveConfirmTarget(null);
         }}
       />
 
@@ -1195,17 +1558,6 @@ export const ApplicantDetailModal: React.FC<ApplicantDetailModalProps> = ({
           registrationNumber: applicant.registrationNumber,
           fullName: applicant.fullName,
         }}
-        academicYearId={applicant.academicYearId}
-        onToast={onToast}
-      />
-
-      <GmailComposeModal
-        open={gmailModalOpen}
-        onClose={() => setGmailModalOpen(false)}
-        defaultCategory="PENDAFTARAN_BERHASIL"
-        applicantId={applicant.id}
-        applicantName={applicant.fullName}
-        registrationNumber={applicant.registrationNumber}
         academicYearId={applicant.academicYearId}
         onToast={onToast}
       />

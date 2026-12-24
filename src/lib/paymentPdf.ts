@@ -14,12 +14,19 @@ import {
   formatTransactionAllocationSummary,
   resolveFeeConfig,
   resolveTransactionAllocations,
+  type ComputedApplicantFinance,
 } from './finance.ts';
+import type { PaymentDriveDocKind } from './googleWorkspaceTypes.ts';
 import { loadLogoDataUrlForPdf } from './logoAsset.ts';
 import {
+  computeStampPdfPlacement,
   getJsPdfImageFormat,
   loadImageDimensions,
+  prepareImageForSharpRender,
   resolveActiveSignatureAssets,
+  resolveEffectivePrincipalStamp,
+  resolveEffectiveSecretaryStamp,
+  resolveEffectiveTreasurerStamp,
 } from './signatureAssets.ts';
 
 function formatLongDateId(date = new Date()): string {
@@ -106,9 +113,12 @@ async function drawProportionalSigAsset(
   topY: number,
   maxW: number,
   maxH: number,
+  opacity = 1,
+  mode: 'signature' | 'stamp' = 'signature',
 ) {
   if (!dataUrl) return;
-  const dims = await loadImageDimensions(dataUrl);
+  const renderUrl = (await prepareImageForSharpRender(dataUrl, mode)) || dataUrl;
+  const dims = await loadImageDimensions(renderUrl);
   let drawW = maxW;
   let drawH = maxH;
   if (dims && dims.width > 0 && dims.height > 0) {
@@ -117,14 +127,35 @@ async function drawProportionalSigAsset(
     drawH = dims.height * ratio;
   }
   try {
+    const docAny = doc as unknown as {
+      GState?: new (opts: { opacity?: number }) => unknown;
+      setGState?: (state: unknown) => void;
+      saveGraphicsState?: () => void;
+      restoreGraphicsState?: () => void;
+    };
+    const applyOpacity =
+      opacity < 0.985 &&
+      typeof docAny.GState === 'function' &&
+      typeof docAny.setGState === 'function' &&
+      typeof docAny.saveGraphicsState === 'function' &&
+      typeof docAny.restoreGraphicsState === 'function';
+    if (applyOpacity) {
+      docAny.saveGraphicsState!();
+      docAny.setGState!(new docAny.GState!({ opacity }));
+    }
     doc.addImage(
-      dataUrl,
-      getJsPdfImageFormat(dataUrl),
+      renderUrl,
+      getJsPdfImageFormat(renderUrl),
       centerX - drawW / 2,
       topY + (maxH - drawH) / 2,
       drawW,
       drawH,
+      undefined,
+      'NONE',
     );
+    if (applyOpacity) {
+      docAny.restoreGraphicsState!();
+    }
   } catch {
     // Skip malformed image silently
   }
@@ -141,10 +172,15 @@ async function drawParentAndTreasurerSignatures(
     manualBlankLeftSignature?: boolean;
     treasurerNameOverride?: string | null;
     treasurerNiyOverride?: string | null;
+    leftX?: number;
+    allowOfficialStamp?: boolean;
+    underlineNames?: boolean;
   },
 ) {
   const treasurer = resolveTreasurerIdentity(settings);
   const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
+  const leftX = options?.leftX ?? 14;
+  const allowStamp = options?.allowOfficialStamp !== false;
   const sigName = options?.treasurerNameOverride?.trim() || treasurer.name;
   const sigNiy =
     options?.treasurerNameOverride !== undefined
@@ -155,41 +191,107 @@ async function drawParentAndTreasurerSignatures(
   const printDate = formatLongDateId();
 
   let y = startY;
-  if (y > 240) {
+  if (y > 236) {
     doc.addPage();
-    y = 24;
+    y = 20;
   }
+
+  const treasurerStampData = allowStamp
+    ? resolveEffectiveTreasurerStamp(settings?.signatureAssets)
+    : null;
+  const rawStampPlacement = treasurerStampData
+    ? computeStampPdfPlacement(activeSig.officialStampConfig, rightX, y + 5.5)
+    : null;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const safeStampTopY = rawStampPlacement ? Math.max(y + 5.5, rawStampPlacement.topY) : y + 5.5;
+  const safeStampCenterX = rawStampPlacement
+    ? Math.max(
+        11 + rawStampPlacement.sizeMm / 2,
+        Math.min(rawStampPlacement.centerX, pageWidth - 11 - rawStampPlacement.sizeMm / 2),
+      )
+    : rightX;
+  const sigZoneBottomY = rawStampPlacement
+    ? Math.max(y + 25.5, safeStampTopY + rawStampPlacement.sizeMm + 2)
+    : y + 25.5;
+
+  let drawY = y;
+  if (sigZoneBottomY + 12 > pageHeight - 14) {
+    doc.addPage();
+    drawY = 20;
+  }
+  const yShift = drawY - y;
 
   doc.setTextColor(30, 41, 59);
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
-  doc.text('Mengetahui,', 14, y);
-  doc.text(`Metro, ${printDate}`, rightX, y);
-  doc.text(leftLabel, 14, y + 5);
-  doc.text('Bendahara Sekolah', rightX, y + 5);
+  doc.text('Mengetahui,', leftX, drawY);
+  doc.text(`Metro, ${printDate}`, rightX, drawY);
+  doc.setTextColor(16, 42, 86);
+  doc.setFont('helvetica', 'bold');
+  doc.text(leftLabel, leftX, drawY + 4.5);
+  doc.text('Bendahara Sekolah', rightX, drawY + 4.5);
 
-  if (activeSig.officialStampData) {
-    await drawProportionalSigAsset(doc, activeSig.officialStampData, rightX + 4, y + 6, 18, 18);
+  if (rawStampPlacement && treasurerStampData) {
+    await drawProportionalSigAsset(
+      doc,
+      treasurerStampData,
+      safeStampCenterX,
+      safeStampTopY + yShift,
+      rawStampPlacement.sizeMm,
+      rawStampPlacement.sizeMm,
+      rawStampPlacement.opacity,
+      'stamp',
+    );
   }
   if (activeSig.treasurerSignatureData) {
-    await drawProportionalSigAsset(doc, activeSig.treasurerSignatureData, rightX + 18, y + 7, 34, 15);
+    const sigCenterX =
+      activeSig.officialStampConfig.positionPreset === 'LEFT_OVERLAP' && treasurerStampData
+        ? rightX + 24
+        : rightX + 20;
+    await drawProportionalSigAsset(
+      doc,
+      activeSig.treasurerSignatureData,
+      sigCenterX,
+      drawY + 6,
+      46,
+      19,
+      1,
+      'signature',
+    );
   }
 
+  const nameY = Math.max(drawY + 27, sigZoneBottomY + yShift + 2.5);
+  doc.setTextColor(15, 23, 42);
   if (options?.manualBlankLeftSignature) {
     doc.setFont('helvetica', 'normal');
-    doc.text('(........................................)', 14, y + 25);
+    doc.text('(........................................)', leftX, nameY);
   } else {
     doc.setFont('helvetica', 'bold');
-    doc.text(parentName || 'Orang Tua/Wali Murid', 14, y + 25);
+    const pText = parentName || 'Orang Tua/Wali Murid';
+    doc.text(pText, leftX, nameY);
+    if (options?.underlineNames) {
+      const pW = doc.getTextWidth(pText);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.25);
+      doc.line(leftX, nameY + 0.8, leftX + pW, nameY + 0.8);
+    }
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.text(sigName, rightX, y + 25);
+  doc.text(sigName, rightX, nameY);
+  if (options?.underlineNames) {
+    const sW = doc.getTextWidth(sigName);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.25);
+    doc.line(rightX, nameY + 0.8, rightX + sW, nameY + 0.8);
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
   if (sigNiy) {
-    doc.text(`NIY. ${sigNiy}`, rightX, y + 30);
+    doc.text(`NIY. ${sigNiy}`, rightX, nameY + 4.8);
   }
 }
 
@@ -218,17 +320,33 @@ async function drawPrincipalAndSecretarySignatures(
   doc.text(`Kepala ${schoolName}`, 14, y + 5);
   doc.text('Sekretaris Sekolah', rightX, y + 5);
 
-  if (activeSig.officialStampData) {
-    await drawProportionalSigAsset(doc, activeSig.officialStampData, 18, y + 6, 18, 18);
+  const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+  const secretaryStampData = resolveEffectiveSecretaryStamp(settings?.signatureAssets);
+  if (principalStampData) {
+    const stampPlacement = computeStampPdfPlacement(
+      activeSig.officialStampConfig,
+      14,
+      y + 6,
+    );
+    await drawProportionalSigAsset(
+      doc,
+      principalStampData,
+      stampPlacement.centerX,
+      stampPlacement.topY,
+      stampPlacement.sizeMm,
+      stampPlacement.sizeMm,
+      stampPlacement.opacity,
+      'stamp',
+    );
   }
   if (activeSig.principalSignatureData) {
-    await drawProportionalSigAsset(doc, activeSig.principalSignatureData, 32, y + 7, 34, 15);
+    await drawProportionalSigAsset(doc, activeSig.principalSignatureData, 32, y + 7, 36, 16, 1, 'signature');
   }
-  if (activeSig.secretaryStampData) {
-    await drawProportionalSigAsset(doc, activeSig.secretaryStampData, rightX + 4, y + 6, 18, 18);
+  if (secretaryStampData) {
+    await drawProportionalSigAsset(doc, secretaryStampData, rightX + 4, y + 6, 20, 20, 0.96, 'stamp');
   }
   if (activeSig.secretarySignatureData) {
-    await drawProportionalSigAsset(doc, activeSig.secretarySignatureData, rightX + 18, y + 7, 34, 15);
+    await drawProportionalSigAsset(doc, activeSig.secretarySignatureData, rightX + 18, y + 7, 36, 16, 1, 'signature');
   }
 
   doc.setFont('helvetica', 'bold');
@@ -260,11 +378,28 @@ async function drawPrincipalAndTreasurerSignatures(
   const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
   const printDate = formatLongDateId();
 
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   let y = startY;
-  if (y > 240) {
+  if (y > pageHeight - 44) {
     doc.addPage();
-    y = 24;
+    y = 22;
   }
+
+  const treasurerStampData = resolveEffectiveTreasurerStamp(settings?.signatureAssets);
+  const rawStampPlacement = treasurerStampData
+    ? computeStampPdfPlacement(activeSig.officialStampConfig, rightX, y + 6)
+    : null;
+  const safeStampTopY = rawStampPlacement ? Math.max(y + 6, rawStampPlacement.topY) : y + 6;
+  const safeStampCenterX = rawStampPlacement
+    ? Math.max(
+        11 + rawStampPlacement.sizeMm / 2,
+        Math.min(rawStampPlacement.centerX, pageWidth - 11 - rawStampPlacement.sizeMm / 2),
+      )
+    : rightX;
+  const sigZoneBottomY = rawStampPlacement
+    ? Math.max(y + 26, safeStampTopY + rawStampPlacement.sizeMm + 2)
+    : y + 26;
 
   doc.setTextColor(30, 41, 59);
   doc.setFontSize(8.5);
@@ -274,19 +409,42 @@ async function drawPrincipalAndTreasurerSignatures(
   doc.text(`Kepala ${schoolName}`, 14, y + 5);
   doc.text('Bendahara Sekolah', rightX, y + 5);
 
-  if (activeSig.officialStampData) {
-    await drawProportionalSigAsset(doc, activeSig.officialStampData, 18, y + 6, 18, 18);
-  }
   if (activeSig.principalSignatureData) {
-    await drawProportionalSigAsset(doc, activeSig.principalSignatureData, 32, y + 7, 34, 15);
+    await drawProportionalSigAsset(doc, activeSig.principalSignatureData, 32, y + 7, 36, 16, 1, 'signature');
+  }
+  if (rawStampPlacement && treasurerStampData) {
+    await drawProportionalSigAsset(
+      doc,
+      treasurerStampData,
+      safeStampCenterX,
+      safeStampTopY,
+      rawStampPlacement.sizeMm,
+      rawStampPlacement.sizeMm,
+      rawStampPlacement.opacity,
+      'stamp',
+    );
   }
   if (activeSig.treasurerSignatureData) {
-    await drawProportionalSigAsset(doc, activeSig.treasurerSignatureData, rightX + 18, y + 7, 34, 15);
+    const sigCenterX =
+      activeSig.officialStampConfig.positionPreset === 'LEFT_OVERLAP' && treasurerStampData
+        ? rightX + 24
+        : rightX + 20;
+    await drawProportionalSigAsset(
+      doc,
+      activeSig.treasurerSignatureData,
+      sigCenterX,
+      y + 6.5,
+      46,
+      19,
+      1,
+      'signature',
+    );
   }
 
+  const nameY = Math.max(y + 27, sigZoneBottomY + 2.5);
   doc.setFont('helvetica', 'bold');
-  doc.text(settings?.principalName || 'Kepala SMP Xaverius Metro', 14, y + 25);
-  doc.text(treasurer.name, rightX, y + 25);
+  doc.text(settings?.principalName || 'Kepala SMP Xaverius Metro', 14, nameY);
+  doc.text(treasurer.name, rightX, nameY);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
@@ -295,20 +453,20 @@ async function drawPrincipalAndTreasurerSignatures(
     settings.principalNip.trim() &&
     settings.principalNip.trim() !== '-'
   ) {
-    doc.text(`NIY. ${settings.principalNip.trim()}`, 14, y + 30);
+    doc.text(`NIY. ${settings.principalNip.trim()}`, 14, nameY + 5);
   }
   if (treasurer.niy) {
-    doc.text(`NIY. ${treasurer.niy}`, rightX, y + 30);
+    doc.text(`NIY. ${treasurer.niy}`, rightX, nameY + 5);
   }
 }
 
 void drawPrincipalAndSecretarySignatures;
 
-export async function downloadApplicantPaymentPdf(
+export async function buildApplicantPaymentPdfDoc(
   applicant: ApplicantDetail,
   settings: SchoolSettingsData | null,
-  options?: { isSimulation?: boolean },
-) {
+  options?: { isSimulation?: boolean; scope?: 'ALL' | 'EDUCATION_ONLY' },
+): Promise<{ doc: jsPDF; fileName: string; finance: ComputedApplicantFinance }> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const logoPng = await loadLogoDataUrlForPdf(settings?.logoData);
   const feeConfig = resolveFeeConfig(settings?.feeConfig);
@@ -321,32 +479,135 @@ export async function downloadApplicantPaymentPdf(
       feeConfig,
     );
 
-  const simPrefix = options?.isSimulation ? '[SIMULASI] ' : '';
+  const isSim = Boolean(options?.isSimulation);
+  const scope = options?.scope === 'EDUCATION_ONLY' ? 'EDUCATION_ONLY' : 'ALL';
+  const simPrefix = isSim ? '[SIMULASI] ' : '';
+  const marginX = 11;
+  const contentW = 188; // 210mm - 2 * 11mm
+  const schoolName = settings?.schoolName || 'SMP Xaverius Metro';
+  const address =
+    settings?.address || 'Jl. Jenderal Sudirman No. 12, Metro Pusat, Kota Metro';
+  const phone = settings?.phone || '(0725) 41234';
+  const email = settings?.email || 'spmb@smpxaveriusmetro.sch.id';
+  const parentName = resolveParentDisplayName(applicant);
 
-  drawPdfHeader(
-    doc,
-    `${simPrefix}RINCIAN BIAYA PENDIDIKAN & PEMBELIAN SERAGAM SPMB`,
-    `No. Pendaftaran: ${applicant.registrationNumber}  |  Tahun Ajaran: ${applicant.academicYear?.code || '-'}  |  Status: ${finance.printPaymentStatus}${options?.isSimulation ? '  |  MODE UJI COBA' : ''}`,
-    settings,
-    logoPng,
-  );
+  // 1. Letterhead (matches Cetak Dokumen rounded navy box at 11mm margins)
+  let y = 11;
+  doc.setFillColor(16, 42, 86);
+  doc.roundedRect(marginX, y, contentW, 18.5, 2.2, 2.2, 'F');
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(9);
+  let textStartX = marginX + 4.5;
+  if (logoPng) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(marginX + 4, y + 2.75, 13, 13, 2, 2, 'F');
+    doc.addImage(logoPng, 'PNG', marginX + 5, y + 3.75, 11, 11);
+    textStartX = marginX + 20.5;
+  }
+
+  doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Nama Calon Murid : ${applicant.fullName}`, 14, 46);
+  doc.setFontSize(11.5);
+  doc.text(schoolName.toUpperCase(), textStartX, y + 8.5);
+  doc.setTextColor(219, 234, 254);
   doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
   doc.text(
-    `Asal Sekolah : ${applicant.originSchoolName}  ·  Jalur : ${applicant.registrationPath}  ·  Orang Tua/Wali : ${resolveParentDisplayName(applicant)}`,
-    14,
-    51,
+    `${address} · Telp: ${phone} · Email: ${email}`,
+    textStartX,
+    y + 13.8,
   );
+  y += 22.5;
 
+  // 2. Document Title & Subtitle + 2px bottom border (matches .doc-heading)
+  doc.setTextColor(16, 42, 86);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text(
+    scope === 'EDUCATION_ONLY'
+      ? `${simPrefix}RINCIAN BIAYA PENDIDIKAN & DANA SISWA SPMB`
+      : `${simPrefix}RINCIAN BIAYA PENDIDIKAN & PEMBELIAN SERAGAM SPMB`,
+    marginX,
+    y,
+  );
+  y += 4;
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.text(
+    `No. Pendaftaran: ${applicant.registrationNumber}  ·  Tahun Ajaran: ${applicant.academicYear?.code || '-'}  ·  Tanggal Cetak: ${formatLongDateId()}${isSim ? '  ·  MODE UJI COBA' : ''}`,
+    marginX,
+    y,
+  );
+  y += 2;
+  doc.setDrawColor(16, 42, 86);
+  doc.setLineWidth(0.55);
+  doc.line(marginX, y, marginX + contentW, y);
+  y += 3.5;
+
+  // 3. Simulation Notice Banner (only when isSimulation)
+  if (isSim) {
+    doc.setFillColor(254, 243, 199);
+    doc.setDrawColor(217, 119, 6);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(marginX, y, contentW, 7.5, 1.5, 1.5, 'FD');
+    doc.setTextColor(146, 64, 14);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.6);
+    doc.text(
+      'MODE UJI COBA / SIMULASI PEMBAYARAN — DOKUMEN INI BUKAN BUKTI TRANSAKSI RESMI',
+      marginX + contentW / 2,
+      y + 4.9,
+      { align: 'center' },
+    );
+    y += 10.5;
+  }
+
+  // 4. Two-column Bordered Identity Grid (matches .identity-grid)
+  const idRows: Array<[[string, string], [string, string]]> = [
+    [
+      ['No. Pendaftaran', applicant.registrationNumber],
+      ['Tahun Ajaran', applicant.academicYear?.code || '-'],
+    ],
+    [
+      ['Nama Calon Murid', applicant.fullName],
+      ['Asal Sekolah', applicant.originSchoolName || '-'],
+    ],
+    [
+      ['Orang Tua / Wali', parentName],
+      ['Jalur Pendaftaran', applicant.registrationPath || '-'],
+    ],
+  ];
+  const gridHeight = 16.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.28);
+  doc.roundedRect(marginX, y, contentW, gridHeight, 1.6, 1.6, 'FD');
+
+  idRows.forEach((pair, rIdx) => {
+    const rowY = y + 4.5 + rIdx * 4.8;
+    const drawPair = (item: [string, string], colX: number, maxValW: number) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(item[0], colX, rowY);
+      doc.setTextColor(15, 23, 42);
+      const valText = `: ${item[1]}`;
+      const clipped = doc.splitTextToSize(valText, maxValW)[0] || valText;
+      doc.text(clipped, colX + 30, rowY);
+    };
+    drawPair(pair[0], marginX + 3.5, 58);
+    drawPair(pair[1], marginX + 97, 58);
+  });
+  y += gridHeight + 3.5;
+
+  // 5. Breakdown Table (6 columns spanning exact 188mm width with colSpan=6 section headers)
   const sectionA = finance.lineItems.filter((li) => li.section === 'A');
   const sectionB = finance.lineItems.filter((li) => li.section === 'B');
   const sectionC = finance.lineItems.filter((li) => li.section === 'C');
 
-  const toRow = (li: (typeof finance.lineItems)[number]): [string, string, string, string, string, string] => [
+  const toRow = (
+    li: (typeof finance.lineItems)[number],
+  ): [string, string, string, string, string, string] => [
     String(li.no),
     li.name,
     li.detail,
@@ -355,17 +616,33 @@ export async function downloadApplicantPaymentPdf(
     formatRupiah(li.unpaidAmount),
   ];
 
-  const tableBody: Array<[string, string, string, string, string, string]> = [
-    ['', 'A. BIAYA PENDIDIKAN', '', '', '', ''],
+  const makeSectionHeaderRow = (label: string) => [
+    {
+      content: label,
+      colSpan: 6,
+      styles: {
+        fillColor: [219, 234, 254] as [number, number, number],
+        textColor: [16, 42, 86] as [number, number, number],
+        fontStyle: 'bold' as const,
+        halign: 'left' as const,
+        fontSize: 7.4,
+      },
+    },
+  ];
+
+  const tableBody = [
+    makeSectionHeaderRow('A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)'),
     ...sectionA.map(toRow),
-    ['', 'B. BIAYA LAINNYA', '', '', '', ''],
+    makeSectionHeaderRow('B. DANA SISWA'),
     ...sectionB.map(toRow),
-    ['', 'C. PEMBELIAN SERAGAM SEKOLAH', '', '', '', ''],
-    ...sectionC.map(toRow),
+    ...(scope === 'ALL'
+      ? [makeSectionHeaderRow('C. PEMBELIAN SERAGAM SEKOLAH'), ...sectionC.map(toRow)]
+      : []),
   ];
 
   autoTable(doc, {
-    startY: 55,
+    startY: y,
+    margin: { top: 11, left: marginX, right: marginX, bottom: 16 },
     head: [
       [
         'No.',
@@ -373,59 +650,157 @@ export async function downloadApplicantPaymentPdf(
         'Rincian / Keterangan',
         'Total Tagihan',
         'Sudah Dibayar',
-        'Belum Dibayar (Sisa)',
+        'Belum Dibayar (Sisa Tagihan)',
       ],
     ],
     body: tableBody,
-    styles: { fontSize: 7.2, cellPadding: 1.6, lineColor: [226, 232, 240], lineWidth: 0.1 },
-    headStyles: { fillColor: [16, 42, 86], textColor: 255, fontStyle: 'bold' },
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.2,
+      cellPadding: { top: 1.5, right: 2, bottom: 1.5, left: 2 },
+      lineColor: [203, 213, 225],
+      lineWidth: 0.2,
+      textColor: [15, 23, 42],
+    },
+    headStyles: {
+      fillColor: [16, 42, 86],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.3,
+    },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
-      1: { cellWidth: 48 },
-      2: { cellWidth: 50 },
-      3: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
-      4: { cellWidth: 25, halign: 'right', textColor: [21, 128, 61] },
-      5: { cellWidth: 25, halign: 'right', textColor: [185, 28, 28], fontStyle: 'bold' },
-    },
-    didParseCell(data) {
-      const rawRow = Array.isArray(data.row.raw) ? data.row.raw : [];
-      const titleText = String(rawRow[1] ?? '');
-      if (
-        titleText.startsWith('A. ') ||
-        titleText.startsWith('B. ') ||
-        titleText.startsWith('C. ')
-      ) {
-        data.cell.styles.fillColor = [219, 234, 254];
-        data.cell.styles.textColor = [16, 42, 86];
-        data.cell.styles.fontStyle = 'bold';
-      }
-    },
-  });
-
-  let y =
-    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150) + 5;
-
-  autoTable(doc, {
-    startY: y,
-    body: [
-      ['TOTAL KESELURUHAN TAGIHAN', formatRupiah(finance.totalBill)],
-      ['TOTAL SUDAH DIBAYAR', formatRupiah(finance.totalPaid)],
-      ['TOTAL SISA PEMBAYARAN / TUNGGAKAN', formatRupiah(finance.remainingDue)],
-      ['STATUS PEMBAYARAN', finance.printPaymentStatus],
-    ],
-    theme: 'grid',
-    styles: { fontSize: 8.2, cellPadding: 2.1 },
-    columnStyles: {
-      0: { cellWidth: 122, fontStyle: 'bold', textColor: [16, 42, 86], fillColor: [248, 250, 252] },
-      1: { cellWidth: 60, halign: 'right', fontStyle: 'bold', textColor: [16, 42, 86] },
+      1: { cellWidth: 50, fontStyle: 'bold' },
+      2: { cellWidth: 51 },
+      3: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      4: { cellWidth: 26, halign: 'right', textColor: [21, 128, 61], fontStyle: 'bold' },
+      5: { cellWidth: 26, halign: 'right', textColor: [185, 28, 28], fontStyle: 'bold' },
     },
   });
 
   y =
-    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 30) + 5;
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150) + 4;
+  if (y > 246) {
+    doc.addPage();
+    y = 14;
+  }
 
+  const eduOnlyTotal = finance.educationTotal + finance.otherFeesTotal;
+  const eduOnlyPaid = [...sectionA, ...sectionB].reduce((s, li) => s + li.paidAmount, 0);
+  const eduOnlyRemaining = Math.max(0, eduOnlyTotal - eduOnlyPaid);
+  const eduOnlyStatus: 'LUNAS' | 'BELUM LUNAS' | 'BELUM ADA PEMBAYARAN' =
+    eduOnlyTotal > 0 && eduOnlyRemaining <= 0
+      ? 'LUNAS'
+      : eduOnlyPaid > 0
+        ? 'BELUM LUNAS'
+        : 'BELUM ADA PEMBAYARAN';
+
+  const summaryTotalBill = scope === 'EDUCATION_ONLY' ? eduOnlyTotal : finance.totalBill;
+  const summaryTotalPaid = scope === 'EDUCATION_ONLY' ? eduOnlyPaid : finance.totalPaid;
+  const summaryRemainingDue = scope === 'EDUCATION_ONLY' ? eduOnlyRemaining : finance.remainingDue;
+  const summaryStatus = scope === 'EDUCATION_ONLY' ? eduOnlyStatus : finance.printPaymentStatus;
+
+  // 6. Summary Box (bordered #102A56 box matching .summary-box with colored status pill)
+  const summaryStartY = y;
+  autoTable(doc, {
+    startY: summaryStartY,
+    margin: { top: 11, left: marginX, right: marginX, bottom: 16 },
+    body: [
+      [
+        scope === 'EDUCATION_ONLY'
+          ? 'TOTAL BIAYA PENDIDIKAN & DANA SISWA'
+          : 'TOTAL KESELURUHAN TAGIHAN',
+        formatRupiah(summaryTotalBill),
+      ],
+      ['TOTAL SUDAH DIBAYAR', formatRupiah(summaryTotalPaid)],
+      ['TOTAL SISA PEMBAYARAN / TUNGGAKAN', formatRupiah(summaryRemainingDue)],
+      ['STATUS PEMBAYARAN', summaryStatus],
+    ],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.8,
+      cellPadding: { top: 1.8, right: 3, bottom: 1.8, left: 3 },
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    columnStyles: {
+      0: {
+        cellWidth: 122,
+        fontStyle: 'bold',
+        textColor: [16, 42, 86],
+        fillColor: [248, 250, 252],
+      },
+      1: {
+        cellWidth: 66,
+        halign: 'right',
+        fontStyle: 'bold',
+        textColor: [16, 42, 86],
+        fillColor: [255, 255, 255],
+      },
+    },
+    didParseCell(data) {
+      if (data.column.index === 1) {
+        if (data.row.index === 1) {
+          data.cell.styles.textColor = [21, 128, 61];
+        } else if (data.row.index === 2) {
+          data.cell.styles.textColor = [185, 28, 28];
+        } else if (data.row.index === 3) {
+          data.cell.styles.textColor = [255, 255, 255]; // painted cleanly as badge pill in didDrawCell
+        }
+      }
+    },
+    didDrawCell(data) {
+      if (data.row.index === 3 && data.column.index === 1) {
+        const status = summaryStatus;
+        const badgeBg: [number, number, number] =
+          status === 'LUNAS'
+            ? [220, 252, 231]
+            : status === 'BELUM LUNAS'
+              ? [254, 243, 199]
+              : [254, 226, 226];
+        const badgeFg: [number, number, number] =
+          status === 'LUNAS'
+            ? [22, 101, 52]
+            : status === 'BELUM LUNAS'
+              ? [146, 64, 14]
+              : [153, 27, 27];
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.4);
+        const textW = doc.getTextWidth(status);
+        const pillW = textW + 6;
+        const pillH = 4.6;
+        const pillX = data.cell.x + data.cell.width - 3 - pillW;
+        const pillY = data.cell.y + (data.cell.height - pillH) / 2;
+        doc.setFillColor(...badgeBg);
+        doc.roundedRect(pillX, pillY, pillW, pillH, 1, 1, 'F');
+        doc.setTextColor(...badgeFg);
+        doc.text(status, pillX + pillW / 2, pillY + 3.3, { align: 'center' });
+      }
+    },
+  });
+
+  const summaryEndY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 28;
+  doc.setDrawColor(16, 42, 86);
+  doc.setLineWidth(0.42);
+  doc.roundedRect(marginX, summaryStartY, contentW, summaryEndY - summaryStartY, 1.4, 1.4);
+  y = summaryEndY + 4.5;
+
+  // 7. Payment Transaction History Table (matching .sub-heading & dark header)
   const txs = applicant.paymentTransactions || [];
   if (txs.length > 0 || finance.initialPaidConfirmed > 0) {
+    if (y > 246) {
+      doc.addPage();
+      y = 14;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(16, 42, 86);
+    doc.text('Riwayat Pembayaran Tercatat', marginX, y);
+    y += 2;
+
     const txRows: Array<[string, string, string, string, string, string]> = [];
     if (finance.initialPaidConfirmed > 0) {
       txRows.push([
@@ -440,7 +815,8 @@ export async function downloadApplicantPaymentPdf(
       ]);
     }
     for (const tx of txs) {
-      const trxNo = tx.transactionNumber || (tx.id ? `TRX-${String(tx.id).padStart(4, '0')}` : '-');
+      const trxNo =
+        tx.transactionNumber || (tx.id ? `TRX-${String(tx.id).padStart(4, '0')}` : '-');
       const allocSummary = formatTransactionAllocationSummary(tx);
       const detailText = [
         allocSummary,
@@ -460,45 +836,97 @@ export async function downloadApplicantPaymentPdf(
     }
     autoTable(doc, {
       startY: y,
-      head: [['No. Transaksi', 'Tanggal', 'Metode', 'Alokasi Komponen & Keterangan', 'Nominal', 'Status']],
+      margin: { top: 11, left: marginX, right: marginX, bottom: 16 },
+      head: [
+        [
+          'No. Transaksi',
+          'Tanggal',
+          'Metode',
+          'Alokasi Komponen & Keterangan',
+          'Nominal',
+          'Status',
+        ],
+      ],
       body: txRows,
-      styles: { fontSize: 7, cellPadding: 1.5 },
-      headStyles: { fillColor: [37, 99, 235], textColor: 255 },
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7,
+        cellPadding: { top: 1.5, right: 2, bottom: 1.5, left: 2 },
+        lineColor: [203, 213, 225],
+        lineWidth: 0.2,
+      },
+      headStyles: { fillColor: [16, 42, 86], textColor: [255, 255, 255], fontStyle: 'bold' },
       columnStyles: {
         0: { cellWidth: 28 },
-        1: { cellWidth: 20 },
-        2: { cellWidth: 26 },
-        4: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+        1: { cellWidth: 21 },
+        2: { cellWidth: 25 },
+        3: { cellWidth: 64 },
+        4: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
         5: { cellWidth: 24, halign: 'center' },
       },
     });
     y =
       ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 20) +
-      8;
+      6.5;
   } else {
-    y += 5;
+    y += 3;
   }
 
+  // 8. 2-Column Signature Block with Configured School Stamp (suppressed in Simulation)
   await drawParentAndTreasurerSignatures(
     doc,
     y,
     settings,
-    resolveParentDisplayName(applicant),
-    132,
+    parentName,
+    114,
     'Orang Tua/Wali Murid',
-    { manualBlankLeftSignature: true },
+    {
+      manualBlankLeftSignature: true,
+      leftX: marginX + 2,
+      allowOfficialStamp: !isSim,
+      underlineNames: true,
+    },
   );
 
-  doc.save(
-    `${options?.isSimulation ? 'SIMULASI_' : ''}Rincian_Biaya_${applicant.registrationNumber}_${applicant.fullName}.pdf`,
-  );
+  // 9. Consistent Page Footer & Numbering ("Halaman X dari Y")
+  const totalPages = doc.getNumberOfPages();
+  const printedLabel = `${schoolName} · SPMB TA ${applicant.academicYear?.code || '-'} · ${applicant.registrationNumber}`;
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, 283.5, marginX + contentW, 283.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(printedLabel, marginX, 287.5);
+    doc.text(`Halaman ${p} dari ${totalPages}`, marginX + contentW, 287.5, {
+      align: 'right',
+    });
+  }
+
+  const fileName =
+    scope === 'EDUCATION_ONLY'
+      ? `${isSim ? 'SIMULASI_' : ''}Rincian_Biaya_Pendidikan_${applicant.registrationNumber}_${applicant.fullName}.pdf`
+      : `${isSim ? 'SIMULASI_' : ''}Rincian_Biaya_${applicant.registrationNumber}_${applicant.fullName}.pdf`;
+  return { doc, fileName, finance };
 }
 
-export async function downloadApplicantUniformPdf(
+export async function downloadApplicantPaymentPdf(
+  applicant: ApplicantDetail,
+  settings: SchoolSettingsData | null,
+  options?: { isSimulation?: boolean; scope?: 'ALL' | 'EDUCATION_ONLY' },
+) {
+  const { doc, fileName } = await buildApplicantPaymentPdfDoc(applicant, settings, options);
+  doc.save(fileName);
+}
+
+export async function buildApplicantUniformPdfDoc(
   applicant: ApplicantDetail,
   settings: SchoolSettingsData | null,
   options?: { isSimulation?: boolean },
-) {
+): Promise<{ doc: jsPDF; fileName: string; finance: ComputedApplicantFinance }> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const logoPng = await loadLogoDataUrlForPdf(settings?.logoData);
   const feeConfig = resolveFeeConfig(settings?.feeConfig);
@@ -614,9 +1042,22 @@ export async function downloadApplicantUniformPdf(
     y,
     settings,
     resolveParentDisplayName(applicant),
+    132,
+    'Orang Tua/Wali Murid',
+    { allowOfficialStamp: !options?.isSimulation },
   );
 
-  doc.save(`Seragam_${applicant.registrationNumber}_${applicant.fullName}.pdf`);
+  const fileName = `${options?.isSimulation ? 'SIMULASI_' : ''}Seragam_${applicant.registrationNumber}_${applicant.fullName}.pdf`;
+  return { doc, fileName, finance };
+}
+
+export async function downloadApplicantUniformPdf(
+  applicant: ApplicantDetail,
+  settings: SchoolSettingsData | null,
+  options?: { isSimulation?: boolean },
+) {
+  const { doc, fileName } = await buildApplicantUniformPdfDoc(applicant, settings, options);
+  doc.save(fileName);
 }
 
 export async function downloadPaymentsOverviewPdf(
@@ -646,7 +1087,7 @@ export async function downloadPaymentsOverviewPdf(
         'Nama Calon Murid',
         'Total SPP',
         'UPP',
-        'Biaya Lainnya',
+        'Dana Siswa',
         'Seragam',
         'Total Tagihan',
         'Sudah Dibayar',
@@ -762,12 +1203,12 @@ export async function downloadUniformRecapPdf(
   doc.save(`Rekap_Pembelian_Seragam_TA_${yearCode.replace('/', '-')}.pdf`);
 }
 
-export async function downloadPaymentReceiptPdf(
+export async function buildPaymentReceiptPdfDoc(
   applicant: ApplicantDetail,
   settings: SchoolSettingsData | null,
   tx?: PaymentTransactionLike | null,
   options?: { isSimulation?: boolean },
-) {
+): Promise<{ doc: jsPDF; fileName: string; finance: ComputedApplicantFinance }> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const logoPng = await loadLogoDataUrlForPdf(settings?.logoData);
   const feeConfig = resolveFeeConfig(settings?.feeConfig);
@@ -832,7 +1273,7 @@ export async function downloadPaymentReceiptPdf(
     ['Nomor Pendaftaran', `${applicant.registrationNumber} · Tahun Ajaran ${applicant.academicYear?.code || '-'}`],
     ['Asal Sekolah', applicant.originSchoolName],
     ['Metode Pembayaran', `${payMethod} · Status: ${tx ? tx.status : finance.printPaymentStatus}`],
-    ['Keterangan', tx?.notes || 'Pembayaran Biaya Pendidikan / Biaya Lainnya / Seragam SPMB'],
+    ['Keterangan', tx?.notes || 'Pembayaran Biaya Pendidikan / Dana Siswa / Seragam SPMB'],
     ['Petugas Penerima', verifierDisplay],
   ];
 
@@ -931,10 +1372,73 @@ export async function downloadPaymentReceiptPdf(
     {
       treasurerNameOverride: treasurer.name,
       treasurerNiyOverride: treasurer.niy,
+      allowOfficialStamp: !isSim,
     },
   );
 
-  doc.save(
-    `${isSim ? 'SIMULASI_' : ''}Kuitansi_${trxNo}_${applicant.fullName}.pdf`,
-  );
+  const fileName = `${isSim ? 'SIMULASI_' : ''}Kuitansi_${trxNo}_${applicant.fullName}.pdf`;
+  return { doc, fileName, finance };
+}
+
+export async function downloadPaymentReceiptPdf(
+  applicant: ApplicantDetail,
+  settings: SchoolSettingsData | null,
+  tx?: PaymentTransactionLike | null,
+  options?: { isSimulation?: boolean },
+) {
+  const { doc, fileName } = await buildPaymentReceiptPdfDoc(applicant, settings, tx, options);
+  doc.save(fileName);
+}
+
+export async function generatePaymentPdfAssetForDrive(
+  applicant: ApplicantDetail,
+  settings: SchoolSettingsData | null,
+  docKind: Exclude<PaymentDriveDocKind, 'BUKTI_BAYAR_AWAL'>,
+  tx?: PaymentTransactionLike | null,
+): Promise<{
+  base64Data: string;
+  fileName: string;
+  documentDate: string;
+  billingSnapshotSummary: Record<string, unknown>;
+}> {
+  let built: { doc: jsPDF; fileName: string; finance: ComputedApplicantFinance };
+  if (docKind === 'RINCIAN_BIAYA_PENDIDIKAN') {
+    built = await buildApplicantPaymentPdfDoc(applicant, settings, {
+      isSimulation: false,
+      scope: 'EDUCATION_ONLY',
+    });
+  } else if (docKind === 'RINCIAN_BIAYA_SERAGAM') {
+    built = await buildApplicantUniformPdfDoc(applicant, settings, {
+      isSimulation: false,
+    });
+  } else if (docKind === 'KUITANSI_PEMBAYARAN') {
+    built = await buildPaymentReceiptPdfDoc(applicant, settings, tx, {
+      isSimulation: false,
+    });
+  } else {
+    built = await buildApplicantPaymentPdfDoc(applicant, settings, {
+      isSimulation: false,
+      scope: 'ALL',
+    });
+  }
+
+  const dataUri = built.doc.output('datauristring');
+  const base64Data = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
+  const documentDate = new Date().toISOString().slice(0, 10);
+
+  return {
+    base64Data,
+    fileName: built.fileName,
+    documentDate,
+    billingSnapshotSummary: {
+      docKind,
+      educationTotal: built.finance.educationTotal,
+      otherFeesTotal: built.finance.otherFeesTotal,
+      uniformTotal: built.finance.uniformTotal,
+      totalBill: built.finance.totalBill,
+      totalPaid: built.finance.totalPaid,
+      remainingDue: built.finance.remainingDue,
+      printPaymentStatus: built.finance.printPaymentStatus,
+    },
+  };
 }

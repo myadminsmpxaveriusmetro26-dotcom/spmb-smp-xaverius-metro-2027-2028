@@ -2,9 +2,109 @@ import {
   SHEETS_MANAGED_TABS,
   WORKSPACE_ROOT_FOLDER_NAME,
   WORKSPACE_SUBFOLDERS,
+  buildApplicantDriveFolderName,
   type WorkspaceSubfolderMap,
 } from './googleWorkspaceTypes.ts';
-import type { FinanceRecapSummary, ReportSummary } from './api.ts';
+import type {
+  FinanceRecapSummary,
+  ReportSummary,
+  WorkspaceAssetErrorCode,
+  WorkspaceTokenErrorCode,
+} from './api.ts';
+
+export class WorkspaceTokenError extends Error {
+  code: WorkspaceTokenErrorCode;
+  status: number;
+
+  constructor(
+    message: string,
+    code: WorkspaceTokenErrorCode = 'WORKSPACE_TOKEN_INVALID',
+    status = 428,
+  ) {
+    super(message);
+    this.name = 'WorkspaceTokenError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export class WorkspaceAssetAccessError extends Error {
+  code: WorkspaceAssetErrorCode;
+  status: number;
+  assetType: 'ROOT_FOLDER' | 'SUBFOLDER' | 'SPREADSHEET';
+  httpStatus?: number;
+
+  constructor(
+    message: string,
+    code: WorkspaceAssetErrorCode = 'WORKSPACE_LEGACY_ASSET_INACCESSIBLE',
+    assetType: 'ROOT_FOLDER' | 'SUBFOLDER' | 'SPREADSHEET' = 'ROOT_FOLDER',
+    httpStatus?: number,
+    status = 409,
+  ) {
+    super(message);
+    this.name = 'WorkspaceAssetAccessError';
+    this.code = code;
+    this.assetType = assetType;
+    this.httpStatus = httpStatus;
+    this.status = status;
+  }
+}
+
+export function normalizeWorkspaceTokenHeader(
+  raw: string | string[] | undefined,
+): string | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
+  return trimmed;
+}
+
+export function extractWorkspaceAccessTokenFromHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): string | null {
+  return (
+    normalizeWorkspaceTokenHeader(headers['x-google-access-token']) ||
+    normalizeWorkspaceTokenHeader(headers['x-workspace-access-token'])
+  );
+}
+
+export function buildWorkspaceHeaderDiagnostics(
+  headers: Record<string, string | string[] | undefined>,
+): {
+  hasAuthorizationHeader: boolean;
+  hasGoogleAccessTokenHeader: boolean;
+  hasWorkspaceAccessTokenHeader: boolean;
+  hasResolvedWorkspaceToken: boolean;
+  tokenSourceHeader: 'x-google-access-token' | 'x-workspace-access-token' | 'none';
+} {
+  const hasAuthorizationHeader = Boolean(
+    normalizeWorkspaceTokenHeader(headers.authorization),
+  );
+  const googleToken = normalizeWorkspaceTokenHeader(headers['x-google-access-token']);
+  const workspaceToken = normalizeWorkspaceTokenHeader(headers['x-workspace-access-token']);
+  const tokenSourceHeader = googleToken
+    ? 'x-google-access-token'
+    : workspaceToken
+      ? 'x-workspace-access-token'
+      : 'none';
+
+  return {
+    hasAuthorizationHeader,
+    hasGoogleAccessTokenHeader: Boolean(googleToken),
+    hasWorkspaceAccessTokenHeader: Boolean(workspaceToken),
+    hasResolvedWorkspaceToken: Boolean(googleToken || workspaceToken),
+    tokenSourceHeader,
+  };
+}
+
+export function classifyGoogleTokenError(message: string): WorkspaceTokenErrorCode {
+  // Only return WORKSPACE_TOKEN_EXPIRED when expiration is explicitly confirmed by Google
+  if (/\bexpired\b|kedaluwarsa/i.test(message)) {
+    return 'WORKSPACE_TOKEN_EXPIRED';
+  }
+  return 'WORKSPACE_TOKEN_INVALID';
+}
 
 interface GoogleApiErrorPayload {
   error?: {
@@ -43,6 +143,15 @@ async function googleFetchJson<T>(
       errObj?.error?.message ||
       errObj?.error_description ||
       `Google API error (${res.status})`;
+    if (res.status === 401) {
+      const code = classifyGoogleTokenError(msg);
+      throw new WorkspaceTokenError(
+        code === 'WORKSPACE_TOKEN_EXPIRED'
+          ? 'Token akses Google Workspace sudah kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.'
+          : 'Token akses Google Workspace tidak valid atau ditolak oleh Google. Silakan otorisasi ulang dengan Akun Google.',
+        code,
+      );
+    }
     const err = new Error(msg);
     (err as Error & { status?: number }).status = res.status;
     throw err;
@@ -58,25 +167,138 @@ export interface TokenInfoResult {
   grantedScopes: string[];
 }
 
+interface GoogleTokenInfoPayload {
+  email?: unknown;
+  scope?: unknown;
+  expires_in?: unknown;
+  error?: unknown;
+  error_description?: unknown;
+}
+
+interface ParsedTokenInfoExpiresIn {
+  valueStr: string;
+  seconds: number;
+}
+
+function parseTokenInfoExpiresIn(raw: unknown): ParsedTokenInfoExpiresIn | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    return { valueStr: String(raw), seconds: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return null;
+    return { valueStr: trimmed, seconds: parsed };
+  }
+  return null;
+}
+
 export async function inspectGoogleTokenInfo(accessToken: string): Promise<TokenInfoResult> {
-  const url = `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`;
-  const res = await fetch(url);
-  const data = (await res.json()) as {
-    email?: string;
-    scope?: string;
-    expires_in?: string;
-    error_description?: string;
-  };
-  if (!res.ok) {
-    throw new Error(
-      data?.error_description || 'Token akses Google Workspace tidak valid atau sudah kedaluwarsa.',
+  const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!cleanToken) {
+    throw new WorkspaceTokenError(
+      'Token akses Google Workspace tidak ditemukan. Silakan masuk dengan Akun Google.',
+      'WORKSPACE_TOKEN_MISSING',
     );
   }
-  const grantedScopes = typeof data.scope === 'string' ? data.scope.split(/\s+/).filter(Boolean) : [];
+
+  // Keep GET method until non-production POST verification completes (Uji A)
+  const url = `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(cleanToken)}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch {
+    throw new Error(
+      'Gagal menghubungi layanan verifikasi Google Workspace. Sesi Google Anda tetap dipertahankan — silakan periksa koneksi dan coba lagi.',
+    );
+  }
+
+  let rawText = '';
+  try {
+    rawText = await res.text();
+  } catch {
+    throw new Error(
+      'Gagal membaca respons layanan verifikasi Google Workspace. Sesi Google Anda tetap dipertahankan — silakan coba lagi.',
+    );
+  }
+
+  let data: GoogleTokenInfoPayload | null = null;
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as GoogleTokenInfoPayload;
+      }
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 400 || res.status === 401) {
+      const rawDesc =
+        typeof data?.error_description === 'string'
+          ? data.error_description.trim()
+          : typeof data?.error === 'string'
+            ? data.error.trim()
+            : '';
+      const code = classifyGoogleTokenError(rawDesc);
+      throw new WorkspaceTokenError(
+        code === 'WORKSPACE_TOKEN_EXPIRED'
+          ? 'Token akses Google Workspace sudah kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.'
+          : 'Token akses Google Workspace tidak valid atau telah dicabut. Silakan otorisasi ulang dengan Akun Google.',
+        code,
+      );
+    }
+
+    // Operational failures (403, 429, 5xx, etc.): do NOT classify as WorkspaceTokenError
+    // so the browser preserves the valid Workspace token in memory.
+    const operationalMsg =
+      res.status === 429
+        ? 'Layanan verifikasi Google Workspace sedang menerima terlalu banyak permintaan (HTTP 429). Sesi Google Anda tetap dipertahankan — silakan coba lagi beberapa saat.'
+        : res.status === 403
+          ? 'Layanan verifikasi Google Workspace menolak permintaan sementara (HTTP 403). Sesi Google Anda tetap dipertahankan — silakan coba kembali.'
+          : `Layanan verifikasi Google Workspace mengalami gangguan sementara (HTTP ${res.status}). Sesi Google Anda tetap dipertahankan — silakan coba kembali.`;
+    const err = new Error(operationalMsg);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+
+  if (!data) {
+    throw new Error(
+      'Respons layanan verifikasi Google Workspace tidak valid. Sesi Google Anda tetap dipertahankan — silakan coba lagi.',
+    );
+  }
+
+  const parsedExpiresIn = parseTokenInfoExpiresIn(data.expires_in);
+  if (!parsedExpiresIn) {
+    throw new Error(
+      'Respons masa berlaku token Google Workspace tidak valid. Sesi Google Anda tetap dipertahankan — silakan coba lagi.',
+    );
+  }
+
+  if (parsedExpiresIn.seconds <= 0) {
+    throw new WorkspaceTokenError(
+      'Token akses Google Workspace sudah kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.',
+      'WORKSPACE_TOKEN_EXPIRED',
+    );
+  }
+
+  const scopeStr = typeof data.scope === 'string' ? data.scope : undefined;
+  const grantedScopes = scopeStr ? scopeStr.split(/\s+/).filter(Boolean) : [];
+  const email = typeof data.email === 'string' ? data.email : undefined;
+
   return {
-    email: data.email,
-    scope: data.scope,
-    expires_in: data.expires_in,
+    email,
+    scope: scopeStr,
+    expires_in: parsedExpiresIn.valueStr,
     grantedScopes,
   };
 }
@@ -126,10 +348,21 @@ export async function listDriveSpreadsheets(accessToken: string): Promise<DriveF
   return data.files || [];
 }
 
-async function getDriveFileIfActive(
+export async function getDriveFileIfActive(
   accessToken: string,
   fileId: string,
-): Promise<DriveFileSummary & { trashed?: boolean; parents?: string[] } | null> {
+  options: {
+    strict?: boolean;
+    assetType?: 'ROOT_FOLDER' | 'SUBFOLDER';
+    assetLabel?: string;
+  } = {},
+): Promise<(DriveFileSummary & { trashed?: boolean; parents?: string[] }) | null> {
+  const {
+    strict = false,
+    assetType = 'ROOT_FOLDER',
+    assetLabel = 'Folder Google Drive yang tersimpan',
+  } = options;
+
   try {
     const file = await googleFetchJson<
       DriveFileSummary & { trashed?: boolean; parents?: string[] }
@@ -137,10 +370,48 @@ async function getDriveFileIfActive(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,webViewLink,trashed,parents`,
       accessToken,
     );
-    if (file.trashed) return null;
+    if (file.trashed) {
+      if (strict) {
+        throw new WorkspaceAssetAccessError(
+          `${assetLabel} berada di Sampah (Trash) Google Drive. Sistem menghentikan proses agar tidak membuat folder ganda atau menimpa ID folder lama.`,
+          'WORKSPACE_ASSET_NOT_FOUND',
+          assetType,
+          404,
+        );
+      }
+      return null;
+    }
     return file;
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof WorkspaceTokenError || err instanceof WorkspaceAssetAccessError) {
+      throw err;
+    }
+    if (!strict) {
+      return null;
+    }
+    const httpStatus = (err as { status?: number } | null)?.status;
+    if (httpStatus === 403) {
+      throw new WorkspaceAssetAccessError(
+        `Akses ke ${assetLabel} ditolak oleh Google Drive (HTTP 403). ID folder lama di database tetap dipertahankan dan tidak diganti otomatis.`,
+        'WORKSPACE_ASSET_ACCESS_DENIED',
+        assetType,
+        403,
+      );
+    }
+    if (httpStatus === 404) {
+      throw new WorkspaceAssetAccessError(
+        `${assetLabel} tidak ditemukan atau tidak dapat diakses oleh akun Google saat ini (HTTP 404). ID folder lama di database tetap dipertahankan agar tidak terjadi folder ganda.`,
+        'WORKSPACE_ASSET_NOT_FOUND',
+        assetType,
+        404,
+      );
+    }
+    throw new WorkspaceAssetAccessError(
+      `Gagal memverifikasi ${assetLabel}: ${err instanceof Error ? err.message : 'Kesalahan Google Drive API'}. ID folder lama di database tetap dipertahankan.`,
+      'WORKSPACE_LEGACY_ASSET_INACCESSIBLE',
+      assetType,
+      httpStatus,
+    );
   }
 }
 
@@ -191,6 +462,38 @@ export async function findOrCreateDriveFolder(
   return createDriveFolder(accessToken, name, parentId);
 }
 
+export async function findOrCreateApplicantDriveFolder(
+  accessToken: string,
+  dokumenPersyaratanFolderId: string,
+  registrationNumber: string,
+  fullName: string,
+  savedFolderId?: string | null,
+): Promise<DriveFileSummary> {
+  if (savedFolderId && savedFolderId.trim()) {
+    const existingById = await getDriveFileIfActive(accessToken, savedFolderId.trim(), {
+      strict: false,
+    });
+    if (existingById) return existingById;
+  }
+
+  const folderName = buildApplicantDriveFolderName(registrationNumber, fullName);
+  const exact = await findFolderByName(accessToken, folderName, dokumenPersyaratanFolderId);
+  if (exact) return exact;
+
+  // Check if an existing folder for the same registration number already exists (prevents duplicates if name changed)
+  const safeRegPrefix = `${registrationNumber.trim()} - `.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeParentId = dokumenPersyaratanFolderId.replace(/'/g, "\\'");
+  const q = `name contains '${safeRegPrefix}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false and '${safeParentId}' in parents`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,webViewLink)&pageSize=10`;
+  const matches = await googleFetchJson<{ files?: DriveFileSummary[] }>(url, accessToken);
+  const regMatch = (matches.files || []).find((f) =>
+    f.name.startsWith(`${registrationNumber.trim()} - `),
+  );
+  if (regMatch) return regMatch;
+
+  return createDriveFolder(accessToken, folderName, dokumenPersyaratanFolderId);
+}
+
 export async function ensureWorkspaceDriveHierarchy(
   accessToken: string,
   existingRootId?: string | null,
@@ -205,26 +508,48 @@ export async function ensureWorkspaceDriveHierarchy(
   const rootName = customRootName?.trim() || WORKSPACE_ROOT_FOLDER_NAME;
   let rootFolder: DriveFileSummary | null = null;
 
-  if (existingRootId) {
-    rootFolder = await getDriveFileIfActive(accessToken, existingRootId);
-  }
-  if (!rootFolder) {
+  if (existingRootId && existingRootId.trim()) {
+    // Strictly protect existing root folder ID: never silently fall back to creating a duplicate folder
+    rootFolder = await getDriveFileIfActive(accessToken, existingRootId.trim(), {
+      strict: true,
+      assetType: 'ROOT_FOLDER',
+      assetLabel: `Folder induk Google Drive "${rootName}"`,
+    });
+  } else {
     rootFolder = await findOrCreateDriveFolder(accessToken, rootName);
+  }
+
+  if (!rootFolder) {
+    throw new WorkspaceAssetAccessError(
+      `Folder induk Google Drive "${rootName}" tidak dapat diverifikasi.`,
+      'WORKSPACE_LEGACY_ASSET_INACCESSIBLE',
+      'ROOT_FOLDER',
+    );
   }
 
   const subfolders: WorkspaceSubfolderMap = {};
   for (const def of WORKSPACE_SUBFOLDERS) {
     const saved = existingSubfolders?.[def.key];
     let folder: DriveFileSummary | null = null;
-    if (saved?.id) {
-      const check = await getDriveFileIfActive(accessToken, saved.id);
-      if (check && (!check.parents || check.parents.includes(rootFolder.id))) {
-        folder = check;
-      }
-    }
-    if (!folder) {
+    if (saved?.id && saved.id.trim()) {
+      // Strictly protect existing subfolder ID: never silently create a duplicate or overwrite DB
+      folder = await getDriveFileIfActive(accessToken, saved.id.trim(), {
+        strict: true,
+        assetType: 'SUBFOLDER',
+        assetLabel: `Subfolder "${def.name}"`,
+      });
+    } else {
       folder = await findOrCreateDriveFolder(accessToken, def.name, rootFolder.id);
     }
+
+    if (!folder) {
+      throw new WorkspaceAssetAccessError(
+        `Subfolder "${def.name}" tidak dapat diverifikasi.`,
+        'WORKSPACE_LEGACY_ASSET_INACCESSIBLE',
+        'SUBFOLDER',
+      );
+    }
+
     subfolders[def.key] = {
       id: folder.id,
       name: folder.name,
@@ -248,6 +573,7 @@ export async function uploadBufferToDriveFolder(
     mimeType: string;
     buffer: Buffer;
     description?: string;
+    appProperties?: Record<string, string>;
   },
 ): Promise<DriveFileSummary & { size?: string }> {
   const boundary = `spmb_drive_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -255,6 +581,7 @@ export async function uploadBufferToDriveFolder(
     name: params.fileName,
     parents: [params.folderId],
     ...(params.description ? { description: params.description } : {}),
+    ...(params.appProperties ? { appProperties: params.appProperties } : {}),
   };
 
   const part1 = Buffer.from(
@@ -277,14 +604,177 @@ export async function uploadBufferToDriveFolder(
   );
 
   const text = await res.text();
-  const parsed = text ? (JSON.parse(text) as DriveFileSummary & GoogleApiErrorPayload) : {};
+  let parsed: DriveFileSummary & GoogleApiErrorPayload = {} as DriveFileSummary &
+    GoogleApiErrorPayload;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as DriveFileSummary & GoogleApiErrorPayload;
+    } catch {
+      parsed = {} as DriveFileSummary & GoogleApiErrorPayload;
+    }
+  }
+
   if (!res.ok) {
-    throw new Error(
-      (parsed as GoogleApiErrorPayload)?.error?.message ||
-        `Gagal mengunggah file "${params.fileName}" ke Google Drive (${res.status}).`,
-    );
+    const msg =
+      parsed?.error?.message ||
+      parsed?.error_description ||
+      `Gagal mengunggah file "${params.fileName}" ke Google Drive (${res.status}).`;
+
+    if (res.status === 401) {
+      const code = classifyGoogleTokenError(msg);
+      throw new WorkspaceTokenError(
+        code === 'WORKSPACE_TOKEN_EXPIRED'
+          ? 'Token akses Google Workspace sudah kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.'
+          : 'Token akses Google Workspace tidak valid atau ditolak oleh Google. Silakan otorisasi ulang dengan Akun Google.',
+        code,
+      );
+    }
+
+    const err = new Error(msg);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
   }
   return parsed as DriveFileSummary & { size?: string };
+}
+
+export async function findDriveFileByNameInFolder(
+  accessToken: string,
+  folderId: string,
+  fileName: string,
+): Promise<(DriveFileSummary & { appProperties?: Record<string, string> }) | null> {
+  const safeName = fileName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeFolderId = folderId.replace(/'/g, "\\'");
+  const q = `name = '${safeName}' and mimeType != 'application/vnd.google-apps.folder' and trashed = false and '${safeFolderId}' in parents`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,webViewLink,modifiedTime,appProperties)&orderBy=modifiedTime%20desc&pageSize=5`;
+  const data = await googleFetchJson<{
+    files?: Array<DriveFileSummary & { appProperties?: Record<string, string> }>;
+  }>(url, accessToken);
+  return data.files?.[0] || null;
+}
+
+export async function replaceDriveFileBuffer(
+  accessToken: string,
+  fileId: string,
+  params: {
+    fileName?: string;
+    mimeType: string;
+    buffer: Buffer;
+    description?: string;
+    appProperties?: Record<string, string>;
+  },
+): Promise<DriveFileSummary & { size?: string }> {
+  const boundary = `spmb_drive_patch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const metadata: Record<string, unknown> = {
+    ...(params.fileName ? { name: params.fileName } : {}),
+    ...(params.description ? { description: params.description } : {}),
+    ...(params.appProperties ? { appProperties: params.appProperties } : {}),
+  };
+
+  const part1 = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${params.mimeType || 'application/octet-stream'}\r\n\r\n`,
+    'utf8',
+  );
+  const part2 = Buffer.from(`\r\n--${boundary}--`, 'utf8');
+  const multipartBody = Buffer.concat([part1, params.buffer, part2]);
+
+  const res = await fetch(
+    `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=multipart&fields=id,name,mimeType,webViewLink,size`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    },
+  );
+
+  const text = await res.text();
+  let parsed: DriveFileSummary & GoogleApiErrorPayload = {} as DriveFileSummary &
+    GoogleApiErrorPayload;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as DriveFileSummary & GoogleApiErrorPayload;
+    } catch {
+      parsed = {} as DriveFileSummary & GoogleApiErrorPayload;
+    }
+  }
+
+  if (!res.ok) {
+    const msg =
+      parsed?.error?.message ||
+      parsed?.error_description ||
+      `Gagal memperbarui file di Google Drive (${res.status}).`;
+
+    if (res.status === 401) {
+      const code = classifyGoogleTokenError(msg);
+      throw new WorkspaceTokenError(
+        code === 'WORKSPACE_TOKEN_EXPIRED'
+          ? 'Token akses Google Workspace sudah kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.'
+          : 'Token akses Google Workspace tidak valid atau ditolak oleh Google. Silakan otorisasi ulang dengan Akun Google.',
+        code,
+      );
+    }
+
+    const err = new Error(msg);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+  return parsed as DriveFileSummary & { size?: string };
+}
+
+export async function downloadDriveFileContent(
+  accessToken: string,
+  driveFileId: string,
+): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  webViewLink?: string;
+  buffer: Buffer;
+}> {
+  const meta = await googleFetchJson<
+    DriveFileSummary & { trashed?: boolean; size?: string }
+  >(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?fields=id,name,mimeType,webViewLink,trashed,size`,
+    accessToken,
+  );
+  if (meta.trashed) {
+    const err = new Error('File di Google Drive berada di Sampah (Trash) atau telah dihapus.');
+    (err as Error & { status?: number }).status = 404;
+    throw err;
+  }
+
+  const mediaRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  );
+  if (!mediaRes.ok) {
+    const msg = `Gagal mengunduh isi file "${meta.name}" dari Google Drive (${mediaRes.status}).`;
+    if (mediaRes.status === 401) {
+      throw new WorkspaceTokenError(
+        'Token akses Google Workspace tidak valid atau kedaluwarsa. Silakan otorisasi ulang dengan Akun Google.',
+        'WORKSPACE_TOKEN_EXPIRED',
+      );
+    }
+    const err = new Error(msg);
+    (err as Error & { status?: number }).status = mediaRes.status;
+    throw err;
+  }
+
+  const arrayBuf = await mediaRes.arrayBuffer();
+  return {
+    id: meta.id,
+    name: meta.name,
+    mimeType: meta.mimeType || 'application/octet-stream',
+    webViewLink: meta.webViewLink,
+    buffer: Buffer.from(arrayBuf),
+  };
 }
 
 export async function moveDriveFileToFolder(
@@ -292,7 +782,7 @@ export async function moveDriveFileToFolder(
   fileId: string,
   targetFolderId: string,
 ): Promise<DriveFileSummary> {
-  const current = await getDriveFileIfActive(accessToken, fileId);
+  const current = await getDriveFileIfActive(accessToken, fileId, { strict: false });
   const previousParents = current?.parents?.join(',') || '';
   const query = new URLSearchParams({
     addParents: targetFolderId,
@@ -330,6 +820,42 @@ export async function verifySpreadsheetMeta(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,properties.title,spreadsheetUrl,sheets.properties(sheetId,title)`,
     accessToken,
   );
+}
+
+export async function verifyLegacySpreadsheetAccess(
+  accessToken: string,
+  spreadsheetId: string,
+): Promise<SpreadsheetMetaResponse> {
+  try {
+    return await verifySpreadsheetMeta(accessToken, spreadsheetId);
+  } catch (err) {
+    if (err instanceof WorkspaceTokenError || err instanceof WorkspaceAssetAccessError) {
+      throw err;
+    }
+    const httpStatus = (err as { status?: number } | null)?.status;
+    if (httpStatus === 403) {
+      throw new WorkspaceAssetAccessError(
+        'Akses ke Spreadsheet Master Google Sheets yang tersimpan ditolak (HTTP 403). ID Spreadsheet lama tetap dipertahankan dan tidak diganti otomatis.',
+        'WORKSPACE_ASSET_ACCESS_DENIED',
+        'SPREADSHEET',
+        403,
+      );
+    }
+    if (httpStatus === 404) {
+      throw new WorkspaceAssetAccessError(
+        'Spreadsheet Master Google Sheets yang tersimpan tidak ditemukan atau tidak dapat diakses akun ini (HTTP 404). ID Spreadsheet lama tetap dipertahankan.',
+        'WORKSPACE_ASSET_NOT_FOUND',
+        'SPREADSHEET',
+        404,
+      );
+    }
+    throw new WorkspaceAssetAccessError(
+      `Gagal mengakses Spreadsheet Master Google Sheets yang tersimpan: ${err instanceof Error ? err.message : 'Kesalahan Sheets API'}. ID Spreadsheet lama tetap dipertahankan.`,
+      'WORKSPACE_LEGACY_ASSET_INACCESSIBLE',
+      'SPREADSHEET',
+      httpStatus,
+    );
+  }
 }
 
 export async function createSpmbSpreadsheet(
@@ -476,7 +1002,7 @@ export async function syncWorkspaceSheetsData(
   appendedRows: number;
   tabsUpdated: string[];
 }> {
-  const meta = await verifySpreadsheetMeta(accessToken, spreadsheetId);
+  const meta = await verifyLegacySpreadsheetAccess(accessToken, spreadsheetId);
   const existingTitles = new Set(
     (meta.sheets || []).map((s) => s.properties?.title || '').filter(Boolean),
   );
@@ -554,7 +1080,7 @@ export async function syncWorkspaceSheetsData(
         {
           method: 'POST',
           body: JSON.stringify({
-            valueInputOption: 'USER_ENTERED',
+            valueInputOption: 'RAW',
             data: batchUpdates,
           }),
         },
@@ -563,7 +1089,7 @@ export async function syncWorkspaceSheetsData(
 
     if (appendValues.length > 0) {
       await googleFetchJson(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
         accessToken,
         {
           method: 'POST',
@@ -911,7 +1437,7 @@ export async function syncWorkspaceSheetsData(
     { method: 'POST', body: JSON.stringify({}) },
   );
   await googleFetchJson(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent("'Rekap_Pendaftaran'!A1")}?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent("'Rekap_Pendaftaran'!A1")}?valueInputOption=RAW`,
     accessToken,
     {
       method: 'PUT',
@@ -963,7 +1489,7 @@ export async function syncWorkspaceSheetsData(
     { method: 'POST', body: JSON.stringify({}) },
   );
   await googleFetchJson(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent("'Rekap_Keuangan'!A1")}?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent("'Rekap_Keuangan'!A1")}?valueInputOption=RAW`,
     accessToken,
     {
       method: 'PUT',
@@ -1269,120 +1795,3 @@ export async function createFormattedGoogleDoc(
   };
 }
 
-// ---------------------------------------------------------------------------
-// D. GMAIL SERVICE (RFC 2822 MIME Send with Optional Attachment)
-// ---------------------------------------------------------------------------
-
-function sanitizeHeaderValue(val: string): string {
-  return val.replace(/[\r\n]+/g, ' ').trim();
-}
-
-function encodeRfc2047Utf8(text: string): string {
-  return `=?UTF-8?B?${Buffer.from(sanitizeHeaderValue(text), 'utf8').toString('base64')}?=`;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-export async function sendGmailMessage(
-  accessToken: string,
-  params: {
-    fromName: string;
-    fromEmail: string;
-    toEmail: string;
-    subject: string;
-    bodyText: string;
-    schoolName: string;
-    attachment?: {
-      fileName: string;
-      mimeType: string;
-      base64Content: string;
-    } | null;
-  },
-): Promise<{ id: string; threadId?: string }> {
-  const safeTo = sanitizeHeaderValue(params.toEmail);
-  const safeFromEmail = sanitizeHeaderValue(params.fromEmail);
-  const safeFromName = sanitizeHeaderValue(params.fromName || params.schoolName);
-  const safeSubject = encodeRfc2047Utf8(params.subject);
-
-  const htmlBody = `
-    <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 640px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-      <div style="background: #102A56; color: #ffffff; padding: 16px 24px;">
-        <div style="font-size: 11px; letter-spacing: 1px; color: #DBEAFE; text-transform: uppercase;">${escapeHtml(params.schoolName)}</div>
-        <div style="font-size: 16px; font-weight: bold; margin-top: 4px;">${escapeHtml(params.subject)}</div>
-      </div>
-      <div style="padding: 20px 24px; font-size: 14px; line-height: 1.65; white-space: pre-wrap;">${escapeHtml(params.bodyText)}</div>
-      <div style="background: #f8fafc; padding: 12px 24px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0;">
-        Email resmi dikirim melalui Sistem Informasi SPMB ${escapeHtml(params.schoolName)}.
-      </div>
-    </div>
-  `.trim();
-
-  const altBoundary = `spmb_alt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const altPart = [
-    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
-    ``,
-    `--${altBoundary}`,
-    `Content-Type: text/plain; charset="UTF-8"`,
-    `Content-Transfer-Encoding: base64`,
-    ``,
-    Buffer.from(params.bodyText, 'utf8').toString('base64'),
-    `--${altBoundary}`,
-    `Content-Type: text/html; charset="UTF-8"`,
-    `Content-Transfer-Encoding: base64`,
-    ``,
-    Buffer.from(htmlBody, 'utf8').toString('base64'),
-    `--${altBoundary}--`,
-  ].join('\r\n');
-
-  let mimeMessage: string;
-  if (params.attachment?.base64Content) {
-    const mixedBoundary = `spmb_mix_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const cleanFileName = sanitizeHeaderValue(params.attachment.fileName || 'lampiran-spmb.pdf');
-    const cleanMime = sanitizeHeaderValue(params.attachment.mimeType || 'application/octet-stream');
-    const rawB64 = params.attachment.base64Content.includes(',')
-      ? params.attachment.base64Content.split(',')[1]
-      : params.attachment.base64Content;
-
-    mimeMessage = [
-      `From: ${encodeRfc2047Utf8(safeFromName)} <${safeFromEmail}>`,
-      `To: ${safeTo}`,
-      `Subject: ${safeSubject}`,
-      `MIME-Version: 1.0`,
-      `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
-      ``,
-      `--${mixedBoundary}`,
-      altPart,
-      `--${mixedBoundary}`,
-      `Content-Type: ${cleanMime}; name="${cleanFileName}"`,
-      `Content-Disposition: attachment; filename="${cleanFileName}"`,
-      `Content-Transfer-Encoding: base64`,
-      ``,
-      rawB64,
-      `--${mixedBoundary}--`,
-    ].join('\r\n');
-  } else {
-    mimeMessage = [
-      `From: ${encodeRfc2047Utf8(safeFromName)} <${safeFromEmail}>`,
-      `To: ${safeTo}`,
-      `Subject: ${safeSubject}`,
-      `MIME-Version: 1.0`,
-      altPart,
-    ].join('\r\n');
-  }
-
-  const raw = Buffer.from(mimeMessage, 'utf8').toString('base64url');
-  return googleFetchJson<{ id: string; threadId?: string }>(
-    'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({ raw }),
-    },
-  );
-}

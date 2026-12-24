@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Calendar, FileSpreadsheet, FileText, Mail, Printer, RotateCcw } from 'lucide-react';
+import { Calendar, FileSpreadsheet, FileText, Printer, RotateCcw } from 'lucide-react';
 import {
   apiFetch,
   formatRupiah,
@@ -14,12 +14,18 @@ import {
 import { formatInitialPaymentStatusLabel } from '../lib/constants.ts';
 import { loadLogoDataUrlForPdf } from '../lib/logoAsset.ts';
 import {
+  computeStampHtmlStyle,
+  computeStampPdfPlacement,
   getJsPdfImageFormat,
   loadImageDimensions,
+  prepareImageForSharpRender,
   resolveActiveSignatureAssets,
+  resolveEffectivePrincipalStamp,
+  resolveEffectiveSecretaryStamp,
+  resolveEffectiveTreasurerStamp,
 } from '../lib/signatureAssets.ts';
 import { SchoolLogo } from './SchoolLogo.tsx';
-import { GmailComposeModal, GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
+import { GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
 
 interface ReportsViewProps {
   user: AuthUser;
@@ -139,7 +145,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [summary, setSummary] = useState<ReportSummary | null>(null);
   const [docsModalOpen, setDocsModalOpen] = useState(false);
-  const [gmailModalOpen, setGmailModalOpen] = useState(false);
 
   const activeYearId =
     selectedYearId || years.find((y) => y.isActive)?.id || years[0]?.id || null;
@@ -407,7 +412,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             'Nama Calon Murid',
             'Total SPP',
             'UPP',
-            'Biaya Lainnya',
+            'Dana Siswa',
             'Seragam',
             'Total Tagihan',
             'Sudah Bayar',
@@ -731,7 +736,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const rightSigData = isFinancial
       ? activeSig.treasurerSignatureData
       : activeSig.secretarySignatureData;
-    const rightStampData = isFinancial ? null : activeSig.secretaryStampData;
+    const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+    const rightStampData = isFinancial
+      ? resolveEffectiveTreasurerStamp(settings?.signatureAssets)
+      : resolveEffectiveSecretaryStamp(settings?.signatureAssets);
 
     doc.text(`Metro, ${printDateStr}`, rightX, sigY + 12);
     doc.text('Mengetahui, Kepala Sekolah', 14, sigY + 18);
@@ -743,9 +751,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       topY: number,
       maxW: number,
       maxH: number,
+      opacity = 1,
+      mode: 'signature' | 'stamp' = 'signature',
     ) => {
       if (!dataUrl) return;
-      const dims = await loadImageDimensions(dataUrl);
+      const renderUrl = (await prepareImageForSharpRender(dataUrl, mode)) || dataUrl;
+      const dims = await loadImageDimensions(renderUrl);
       let drawW = maxW;
       let drawH = maxH;
       if (dims && dims.width > 0 && dims.height > 0) {
@@ -754,42 +765,121 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         drawH = dims.height * ratio;
       }
       try {
+        const docAny = doc as unknown as {
+          GState?: new (opts: { opacity?: number }) => unknown;
+          setGState?: (state: unknown) => void;
+          saveGraphicsState?: () => void;
+          restoreGraphicsState?: () => void;
+        };
+        const applyOpacity =
+          opacity < 0.985 &&
+          typeof docAny.GState === 'function' &&
+          typeof docAny.setGState === 'function' &&
+          typeof docAny.saveGraphicsState === 'function' &&
+          typeof docAny.restoreGraphicsState === 'function';
+        if (applyOpacity) {
+          docAny.saveGraphicsState!();
+          docAny.setGState!(new docAny.GState!({ opacity }));
+        }
         doc.addImage(
-          dataUrl,
-          getJsPdfImageFormat(dataUrl),
+          renderUrl,
+          getJsPdfImageFormat(renderUrl),
           centerX - drawW / 2,
           topY + (maxH - drawH) / 2,
           drawW,
           drawH,
+          undefined,
+          'NONE',
         );
+        if (applyOpacity) {
+          docAny.restoreGraphicsState!();
+        }
       } catch {
         // skip
       }
     };
 
-    if (activeSig.officialStampData) {
-      await drawAsset(activeSig.officialStampData, 18, sigY + 19, 18, 18);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    let maxStampBottomY = sigY + 37;
+
+    if (!isFinancial && principalStampData) {
+      const stampPlacement = computeStampPdfPlacement(
+        activeSig.officialStampConfig,
+        14,
+        sigY + 19,
+      );
+      const safeTopY = Math.max(sigY + 19, stampPlacement.topY);
+      const safeCenterX = Math.max(
+        11 + stampPlacement.sizeMm / 2,
+        Math.min(stampPlacement.centerX, pageWidth - 11 - stampPlacement.sizeMm / 2),
+      );
+      maxStampBottomY = Math.max(maxStampBottomY, safeTopY + stampPlacement.sizeMm);
+      await drawAsset(
+        principalStampData,
+        safeCenterX,
+        safeTopY,
+        stampPlacement.sizeMm,
+        stampPlacement.sizeMm,
+        stampPlacement.opacity,
+        'stamp',
+      );
     }
     if (activeSig.principalSignatureData) {
-      await drawAsset(activeSig.principalSignatureData, 32, sigY + 20, 34, 15);
+      await drawAsset(activeSig.principalSignatureData, 32, sigY + 20, 36, 16, 1, 'signature');
     }
     if (rightStampData) {
-      await drawAsset(rightStampData, rightX + 4, sigY + 19, 18, 18);
+      if (isFinancial) {
+        const stampPlacement = computeStampPdfPlacement(
+          activeSig.officialStampConfig,
+          rightX,
+          sigY + 19,
+        );
+        const safeTopY = Math.max(sigY + 19, stampPlacement.topY);
+        const safeCenterX = Math.max(
+          11 + stampPlacement.sizeMm / 2,
+          Math.min(stampPlacement.centerX, pageWidth - 11 - stampPlacement.sizeMm / 2),
+        );
+        maxStampBottomY = Math.max(maxStampBottomY, safeTopY + stampPlacement.sizeMm);
+        await drawAsset(
+          rightStampData,
+          safeCenterX,
+          safeTopY,
+          stampPlacement.sizeMm,
+          stampPlacement.sizeMm,
+          stampPlacement.opacity,
+          'stamp',
+        );
+      } else {
+        await drawAsset(rightStampData, rightX + 4, sigY + 19, 20, 20, 0.96, 'stamp');
+      }
     }
     if (rightSigData) {
-      await drawAsset(rightSigData, rightX + 18, sigY + 20, 34, 15);
+      const rightSigCenterX =
+        isFinancial && rightStampData && activeSig.officialStampConfig.positionPreset === 'LEFT_OVERLAP'
+          ? rightX + 24
+          : rightX + 20;
+      await drawAsset(
+        rightSigData,
+        rightSigCenterX,
+        sigY + 19.5,
+        isFinancial ? 46 : 38,
+        isFinancial ? 19 : 16,
+        1,
+        'signature',
+      );
     }
 
+    const nameY = Math.max(sigY + 40, maxStampBottomY + 2.5);
     doc.setFont('helvetica', 'bold');
-    doc.text(settings?.principalName || 'Kepala SMP Xaverius Metro', 14, sigY + 38);
-    doc.text(rightName, rightX, sigY + 38);
+    doc.text(settings?.principalName || 'Kepala SMP Xaverius Metro', 14, nameY);
+    doc.text(rightName, rightX, nameY);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     if (settings?.principalNip && settings.principalNip.trim() && settings.principalNip.trim() !== '-') {
-      doc.text(`NIY. ${settings.principalNip.trim()}`, 14, sigY + 43);
+      doc.text(`NIY. ${settings.principalNip.trim()}`, 14, nameY + 5);
     }
     if (rightNiy) {
-      doc.text(`NIY. ${rightNiy}`, rightX, sigY + 43);
+      doc.text(`NIY. ${rightNiy}`, rightX, nameY + 5);
     }
 
     doc.save(`${reportTitle.replace(/\s+/g, '_')}_TA_${yearLabel.replace('/', '-')}.pdf`);
@@ -852,15 +942,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             >
               <FileText className="h-4 w-4 text-[#2563EB] dark:text-blue-300" />
               <span>Google Docs</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGmailModalOpen(true)}
-              disabled={!canExport || loading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-200"
-            >
-              <Mail className="h-4 w-4" />
-              <span>Kirim Gmail</span>
             </button>
           </div>
         </div>
@@ -1084,19 +1165,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             const rightSigData = isFinancial
               ? activeSig.treasurerSignatureData
               : activeSig.secretarySignatureData;
-            const rightStampData = isFinancial ? null : activeSig.secretaryStampData;
+            const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+            const rightStampData = isFinancial
+              ? resolveEffectiveTreasurerStamp(settings?.signatureAssets)
+              : resolveEffectiveSecretaryStamp(settings?.signatureAssets);
+            const stampStyle = computeStampHtmlStyle(activeSig.officialStampConfig);
+            const sigBoxHeight =
+              (!isFinancial && principalStampData) || rightStampData ? stampStyle.spaceHeightPx : 72;
 
             return (
               <div className="mt-8 grid grid-cols-1 gap-8 sm:grid-cols-2 text-xs text-slate-700 dark:text-slate-300">
                 <div>
                   <p>Mengetahui,</p>
                   <p className="font-semibold">Kepala {schoolName}</p>
-                  <div className="relative my-1 flex h-16 items-center">
-                    {activeSig.officialStampData && (
+                  <div
+                    className="relative my-1 flex items-center"
+                    style={{ height: `${sigBoxHeight}px` }}
+                  >
+                    {!isFinancial && principalStampData && (
                       <img
-                        src={activeSig.officialStampData}
+                        src={principalStampData}
                         alt={`Stempel ${schoolName}`}
-                        className="pointer-events-none absolute -left-2 top-0 h-16 w-16 object-contain opacity-85 mix-blend-multiply dark:mix-blend-normal"
+                        style={{
+                          position: 'absolute',
+                          left: `${stampStyle.leftPx}px`,
+                          top: `${stampStyle.topPx}px`,
+                          width: `${stampStyle.sizePx}px`,
+                          height: `${stampStyle.sizePx}px`,
+                          opacity: stampStyle.opacity,
+                        }}
+                        className="pointer-events-none aspect-square object-contain mix-blend-multiply dark:mix-blend-normal"
                       />
                     )}
                     {activeSig.principalSignatureData && (
@@ -1107,13 +1205,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       />
                     )}
                   </div>
-                  <p className="font-bold underline">
+                  <p className="relative z-20 font-bold underline">
                     {settings?.principalName?.trim() || 'Kepala SMP Xaverius Metro'}
                   </p>
                   {settings?.principalNip &&
                     settings.principalNip.trim() !== '' &&
                     settings.principalNip.trim() !== '-' && (
-                      <p className="font-mono text-[11px]">
+                      <p className="relative z-20 font-mono text-[11px]">
                         NIY. {settings.principalNip.trim()}
                       </p>
                     )}
@@ -1121,24 +1219,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="sm:text-right">
                   <p>Metro, {printDateStr}</p>
                   <p className="font-semibold">{rightRoleTitle}</p>
-                  <div className="relative my-1 flex h-16 items-center sm:justify-end">
-                    {rightStampData && (
-                      <img
-                        src={rightStampData}
-                        alt="Stempel Sekretaris"
-                        className="pointer-events-none absolute right-20 top-0 h-16 w-16 object-contain opacity-85 mix-blend-multiply dark:mix-blend-normal"
-                      />
-                    )}
+                  <div
+                    className="relative my-1 flex items-center sm:justify-end"
+                    style={{ height: `${sigBoxHeight}px` }}
+                  >
+                    {rightStampData &&
+                      (isFinancial ? (
+                        <img
+                          src={rightStampData}
+                          alt={`Stempel ${schoolName}`}
+                          style={{
+                            position: 'absolute',
+                            right: `${Math.max(4, 175 - stampStyle.leftPx - stampStyle.sizePx)}px`,
+                            top: `${stampStyle.topPx}px`,
+                            width: `${stampStyle.sizePx}px`,
+                            height: `${stampStyle.sizePx}px`,
+                            opacity: stampStyle.opacity,
+                          }}
+                          className="pointer-events-none aspect-square object-contain mix-blend-multiply dark:mix-blend-normal"
+                        />
+                      ) : (
+                        <img
+                          src={rightStampData}
+                          alt="Stempel Sekretaris"
+                          className="pointer-events-none absolute right-20 top-0 h-16 w-16 aspect-square object-contain opacity-95 mix-blend-multiply dark:mix-blend-normal"
+                        />
+                      ))}
                     {rightSigData && (
                       <img
                         src={rightSigData}
                         alt={`Tanda tangan ${rightRoleTitle}`}
-                        className="relative z-10 max-h-14 max-w-[140px] object-contain"
+                        className={`relative z-10 object-contain mix-blend-multiply dark:mix-blend-normal ${
+                          isFinancial ? 'max-h-16 max-w-[175px]' : 'max-h-14 max-w-[145px]'
+                        }`}
                       />
                     )}
                   </div>
-                  <p className="font-bold underline">{rightName}</p>
-                  {rightNiy && <p className="font-mono text-[11px]">NIY. {rightNiy}</p>}
+                  <p className="relative z-20 font-bold underline">{rightName}</p>
+                  {rightNiy && <p className="relative z-20 font-mono text-[11px]">NIY. {rightNiy}</p>}
                 </div>
               </div>
             );
@@ -1158,15 +1276,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         }
         academicYearId={activeYearId}
         defaultBody={`${reportTitle} — Tahun Ajaran ${yearLabel} (${tableData.totalLabel})`}
-        onToast={onToast}
-      />
-
-      <GmailComposeModal
-        open={gmailModalOpen}
-        onClose={() => setGmailModalOpen(false)}
-        defaultCategory="KIRIM_LAPORAN"
-        academicYearId={activeYearId}
-        defaultNotes={`${reportTitle} Tahun Ajaran ${yearLabel}: ${tableData.totalLabel}`}
         onToast={onToast}
       />
     </div>

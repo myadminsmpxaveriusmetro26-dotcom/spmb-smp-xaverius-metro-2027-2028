@@ -1,12 +1,12 @@
 {
-  "projectId": "REPLACE_WITH_SCHOOL_FIREBASE_PROJECT_ID",
-  "appId": "REPLACE_WITH_SCHOOL_FIREBASE_APP_ID",
-  "apiKey": "REPLACE_WITH_SCHOOL_FIREBASE_WEB_API_KEY",
-  "authDomain": "REPLACE_WITH_SCHOOL_FIREBASE_AUTH_DOMAIN",
-  "firestoreDatabaseId": "(default)",
-  "storageBucket": "REPLACE_WITH_SCHOOL_FIREBASE_STORAGE_BUCKET",
-  "messagingSenderId": "REPLACE_WITH_SCHOOL_FIREBASE_MESSAGING_SENDER_ID",
+  "projectId": "spmb-smp-xaverius-metro-2027",
+  "appId": "1:228854829420:web:ca905afe286daaddb52349",
+  "apiKey": "AIzaSyDC4Qvez2ZQTOSkBC9eMh3QcC26G-pHy-s",
+  "authDomain": "spmb-smp-xaverius-metro-2027.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-spmbsmpxaveriusm-d83b5101-f517-4f34-91ae-7f94e6053952",
+  "storageBucket": "spmb-smp-xaverius-metro-2027.firebasestorage.app",
+  "messagingSenderId": "228854829420",
   "measurementId": "",
-  "oAuthClientId": "",
+  "oAuthClientId": "228854829420-jplgmav925o9hrpf6s28bdm4u7m7s0pj.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

@@ -6,10 +6,10 @@ import {
   FileSpreadsheet,
   FileText,
   FlaskConical,
-  Mail,
   Printer,
   Search,
   Shirt,
+  Stamp,
   Wallet,
 } from 'lucide-react';
 import {
@@ -36,7 +36,8 @@ import {
 import { PaymentSimulationView } from './PaymentSimulationView.tsx';
 import { PrintPreviewModal } from './PrintPreviewModal.tsx';
 import { SchoolLogo } from './SchoolLogo.tsx';
-import { GmailComposeModal, GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
+import { TreasurerStampModal } from './TreasurerStampModal.tsx';
+import { GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
 
 interface PaymentsOverviewViewProps {
   user: AuthUser;
@@ -46,6 +47,7 @@ interface PaymentsOverviewViewProps {
   settings: SchoolSettingsData | null;
   refreshTrigger: number;
   onOpenPaymentModal: (applicantId: number) => void;
+  onSettingsUpdated?: () => Promise<void> | void;
   onToast: (
     type: 'success' | 'error' | 'warning' | 'info',
     title: string,
@@ -61,11 +63,12 @@ export const PaymentsOverviewView: React.FC<PaymentsOverviewViewProps> = ({
   settings,
   refreshTrigger,
   onOpenPaymentModal,
+  onSettingsUpdated,
   onToast,
 }) => {
   const [viewMode, setViewMode] = useState<'OFFICIAL' | 'SIMULATION'>('OFFICIAL');
   const [docsModalOpen, setDocsModalOpen] = useState(false);
-  const [gmailModalOpen, setGmailModalOpen] = useState(false);
+  const [stampModalOpen, setStampModalOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<
     'ALL' | 'LUNAS' | 'TUNGGAKAN' | 'SERAGAM'
@@ -208,7 +211,7 @@ export const PaymentsOverviewView: React.FC<PaymentsOverviewViewProps> = ({
       'Bln',
       'Total SPP',
       'UPP',
-      'Biaya Lainnya',
+      'Dana Siswa',
       'Qty Seragam',
       'Total Seragam',
       'Total Tagihan',
@@ -267,7 +270,7 @@ export const PaymentsOverviewView: React.FC<PaymentsOverviewViewProps> = ({
                 Manajemen Pembayaran, SPP, UPP & Seragam
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Kelola rincian biaya pendidikan, biaya lainnya, pembelian seragam, angsuran, dan kuitansi per nomor pendaftaran
+                Kelola rincian biaya pendidikan, dana siswa, pembelian seragam, angsuran, stempel sekolah, dan kuitansi per nomor pendaftaran
               </p>
             </div>
           </div>
@@ -337,24 +340,31 @@ export const PaymentsOverviewView: React.FC<PaymentsOverviewViewProps> = ({
                   <Printer className="h-4 w-4 text-[#DBEAFE]" />
                   <span>Cetak Daftar</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDocsModalOpen(true)}
-                  disabled={!data}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#102A56] hover:bg-[#DBEAFE] disabled:opacity-40"
-                >
-                  <FileText className="h-4 w-4 text-[#2563EB]" />
-                  <span>Google Docs</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGmailModalOpen(true)}
-                  disabled={!data}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-40"
-                >
-                  <Mail className="h-4 w-4" />
-                  <span>Kirim Gmail</span>
-                </button>
+                {(user.role === 'ADMINISTRATOR' ||
+                  user.permissions.canExportReports ||
+                  user.permissions.canManageSettings) && (
+                  <button
+                    type="button"
+                    onClick={() => setDocsModalOpen(true)}
+                    disabled={!data}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#102A56] hover:bg-[#DBEAFE] disabled:opacity-40"
+                  >
+                    <FileText className="h-4 w-4 text-[#2563EB]" />
+                    <span>Google Docs</span>
+                  </button>
+                )}
+                {(user.role === 'ADMINISTRATOR' ||
+                  user.permissions.canManageStamp ||
+                  user.permissions.canManageSettings) && (
+                  <button
+                    type="button"
+                    onClick={() => setStampModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-white px-3.5 py-2 text-xs font-semibold text-[#102A56] hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <Stamp className="h-4 w-4 text-[#2563EB]" />
+                    <span>Stempel Sekolah</span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -631,33 +641,11 @@ export const PaymentsOverviewView: React.FC<PaymentsOverviewViewProps> = ({
         onToast={onToast}
       />
 
-      <GmailComposeModal
-        open={gmailModalOpen}
-        onClose={() => setGmailModalOpen(false)}
-        defaultCategory="PEMBAYARAN"
-        academicYearId={data?.selectedYear?.id ?? selectedYearId}
-        applicantsList={data?.items.map((item) => ({
-          id: item.id,
-          academicYearId: item.academicYearId,
-          academicYearCode: item.academicYearCode,
-          registrationNumber: item.registrationNumber,
-          registrationDate: item.registrationDate,
-          registrationMode: item.registrationMode,
-          fullName: item.fullName,
-          gender: item.gender,
-          nisn: item.nisn,
-          originSchoolName: item.originSchoolName,
-          district: '-',
-          whatsappNumber: '-',
-          registrationPath: '-',
-          currentStatus: item.currentStatus,
-          fileReturnStatus: '-',
-          interviewStatus: '-',
-          initialPaymentStatus: item.initialPaymentStatus,
-          initialPaymentAmount: item.initialPaymentAmount,
-          isDuplicateNisn: false,
-          documentCount: 0,
-        }))}
+      <TreasurerStampModal
+        open={stampModalOpen}
+        settings={settings}
+        onClose={() => setStampModalOpen(false)}
+        onUpdated={onSettingsUpdated}
         onToast={onToast}
       />
     </div>

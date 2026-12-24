@@ -1,3 +1,21 @@
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/documents',
+] as const;
+
+export const WORKSPACE_REQUIRED_APIS = [
+  'Google Drive API',
+  'Google Sheets API',
+  'Google Docs API',
+] as const;
+
+export type WorkspaceTokenStatus =
+  | 'CONNECTED'
+  | 'DISCONNECTED'
+  | 'REVOKED'
+  | 'ERROR';
+
 export type WorkspaceFolderKey =
   | 'data_pendaftar'
   | 'dokumen_persyaratan'
@@ -205,164 +223,6 @@ export const DEFAULT_DOCS_TEMPLATES: GoogleDocsTemplateConfig[] = [
   },
 ];
 
-export type GmailTemplateCategory =
-  | 'PENDAFTARAN_BERHASIL'
-  | 'KELENGKAPAN_BERKAS'
-  | 'JADWAL_TES'
-  | 'JADWAL_WAWANCARA'
-  | 'HASIL_SELEKSI'
-  | 'PEMBAYARAN'
-  | 'INFORMASI_ADMIN'
-  | 'KIRIM_LAPORAN';
-
-export interface GmailTemplateConfig {
-  category: GmailTemplateCategory;
-  label: string;
-  subject: string;
-  body: string;
-}
-
-export const DEFAULT_GMAIL_TEMPLATES: GmailTemplateConfig[] = [
-  {
-    category: 'PENDAFTARAN_BERHASIL',
-    label: 'Konfirmasi Pendaftaran Berhasil',
-    subject: 'Konfirmasi Pendaftaran SPMB {nama_sekolah} - {no_pendaftaran}',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Terima kasih telah melakukan pendaftaran calon murid baru di {nama_sekolah} Tahun Ajaran {tahun_ajaran}.
-
-Berikut ringkasan data pendaftaran Anda:
-- Nomor Pendaftaran : {no_pendaftaran}
-- Nama Calon Murid  : {nama_siswa}
-- Asal Sekolah      : {asal_sekolah}
-- Jalur Pendaftaran : {jalur_pendaftaran}
-- Status Saat Ini   : {status_penerimaan}
-
-Simpan nomor pendaftaran di atas untuk memantau status kelengkapan berkas, jadwal wawancara, dan hasil seleksi.
-
-Hormat kami,
-Panitia SPMB {nama_sekolah}
-Telp: {telepon_sekolah}`,
-  },
-  {
-    category: 'KELENGKAPAN_BERKAS',
-    label: 'Pemberitahuan Kelengkapan Berkas',
-    subject: 'Status Berkas Pendaftaran SPMB {nama_siswa} ({no_pendaftaran})',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Kami informasikan status kelengkapan berkas pendaftaran SPMB {nama_sekolah} Tahun Ajaran {tahun_ajaran}:
-- Nomor Pendaftaran : {no_pendaftaran}
-- Status Berkas     : {status_berkas}
-- Catatan Panitia   : {catatan_berkas}
-
-Apabila masih terdapat berkas persyaratan yang belum lengkap, mohon segera melengkapinya ke sekretariat panitia SPMB {nama_sekolah}.
-
-Hormat kami,
-Panitia SPMB {nama_sekolah}
-Telp: {telepon_sekolah}`,
-  },
-  {
-    category: 'JADWAL_TES',
-    label: 'Jadwal Tes Potensi Akademik (TPA)',
-    subject: 'Informasi Jadwal Tes Potensi Akademik (TPA) - {no_pendaftaran}',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Calon murid dengan Nomor Pendaftaran {no_pendaftaran} dijadwalkan untuk mengikuti Tes Potensi Akademik (TPA) SPMB {nama_sekolah} Tahun Ajaran {tahun_ajaran}.
-
-- Nama Peserta      : {nama_siswa}
-- Nomor Pendaftaran : {no_pendaftaran}
-- Informasi Jadwal  : {jadwal_tpa}
-
-Mohon menyiapkan perangkat/alat tulis serta memastikan Nomor Pendaftaran diisi dengan benar saat mengerjakan tes.
-
-Hormat kami,
-Panitia SPMB {nama_sekolah}
-Telp: {telepon_sekolah}`,
-  },
-  {
-    category: 'JADWAL_WAWANCARA',
-    label: 'Pemberitahuan Jadwal Wawancara',
-    subject: 'Jadwal Wawancara SPMB {nama_sekolah} - {nama_siswa}',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Berikut adalah jadwal wawancara calon murid baru dan orang tua/wali di {nama_sekolah}:
-- Nomor Pendaftaran : {no_pendaftaran}
-- Status Wawancara  : {status_wawancara}
-- Tanggal Wawancara : {jadwal_wawancara}
-- Waktu             : {jam_wawancara}
-- Lokasi            : {alamat_sekolah}
-
-Mohon hadir tepat waktu. Jika berhalangan, silakan menghubungi panitia melalui telepon {telepon_sekolah}.
-
-Hormat kami,
-Panitia SPMB {nama_sekolah}`,
-  },
-  {
-    category: 'HASIL_SELEKSI',
-    label: 'Pengumuman Hasil Seleksi / TPA',
-    subject: 'Pengumuman Hasil Seleksi SPMB {nama_sekolah} - {no_pendaftaran}',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Berdasarkan hasil seleksi penerimaan murid baru dan Tes Potensi Akademik (TPA) {nama_sekolah} Tahun Ajaran {tahun_ajaran}, bersama ini kami sampaikan:
-- Nomor Pendaftaran : {no_pendaftaran}
-- Nama Calon Murid  : {nama_siswa}
-- Nilai TPA         : {nilai_tpa}
-- Status TPA        : {status_tpa}
-- Status Penerimaan : {status_penerimaan}
-
-Untuk informasi daftar ulang dan administrasi selanjutnya, silakan menghubungi Sekretariat SPMB {nama_sekolah}.
-
-Hormat kami,
-Kepala Sekolah & Panitia SPMB {nama_sekolah}`,
-  },
-  {
-    category: 'PEMBAYARAN',
-    label: 'Pemberitahuan Pembayaran & Tagihan',
-    subject: 'Rincian Pembayaran SPMB {nama_sekolah} - {nama_siswa}',
-    body: `Yth. Bapak/Ibu Orang Tua/Wali dari {nama_siswa},
-
-Berikut ringkasan administrasi pembayaran pendidikan dan seragam SPMB {nama_sekolah} Tahun Ajaran {tahun_ajaran}:
-- Nomor Pendaftaran   : {no_pendaftaran}
-- Status Bayar Awal   : {status_bayar_awal}
-- Total Tagihan       : {total_tagihan}
-- Sudah Dibayarkan    : {total_bayar}
-- Sisa Tagihan        : {sisa_tagihan}
-
-Pembayaran dapat dilakukan melalui Bendahara Sekolah atau metode transfer sesuai petunjuk panitia SPMB.
-
-Hormat kami,
-Bendahara & Panitia SPMB {nama_sekolah}
-Telp: {telepon_sekolah}`,
-  },
-  {
-    category: 'INFORMASI_ADMIN',
-    label: 'Informasi Administrasi Panitia',
-    subject: 'Informasi Administrasi SPMB {nama_sekolah} TA {tahun_ajaran}',
-    body: `Yth. Bapak/Ibu,
-
-Berikut disampaikan informasi administrasi terbaru terkait pelaksanaan SPMB {nama_sekolah} Tahun Ajaran {tahun_ajaran}.
-
-{catatan_tambahan}
-
-Terima kasih atas kerja samanya.
-
-Hormat kami,
-Panitia SPMB {nama_sekolah}`,
-  },
-  {
-    category: 'KIRIM_LAPORAN',
-    label: 'Pengiriman Laporan & Dokumen Resmi',
-    subject: 'Laporan & Dokumen SPMB {nama_sekolah} TA {tahun_ajaran}',
-    body: `Yth. Pimpinan / Panitia {nama_sekolah},
-
-Terlampir/disampaikan ringkasan laporan dan tautan dokumen resmi SPMB {nama_sekolah} Tahun Ajaran {tahun_ajaran} per {tanggal_hari_ini}.
-
-{catatan_tambahan}
-
-Hormat kami,
-Sistem Administrasi SPMB {nama_sekolah}`,
-  },
-];
 
 export interface WorkspaceSubfolderMap {
   [key: string]: { id: string; name: string; webViewLink?: string };
@@ -373,6 +233,22 @@ export interface GoogleWorkspaceSettingsDto {
   connectedEmail: string | null;
   connectedName: string | null;
   connectedAt: string | null;
+  hasRefreshToken?: boolean;
+  tokenStatus?: WorkspaceTokenStatus;
+  tokenErrorMessage?: string | null;
+  lastRefreshedAt?: string | null;
+  oauthConfigured?: boolean;
+  missingEnvVars?: string[];
+  expectedRedirectUri?: string | null;
+  oauthEnvDetails?: {
+    googleClientIdConfigured: boolean;
+    googleClientSecretConfigured: boolean;
+    encryptionKeyConfigured: boolean;
+    googleRedirectUriExplicitConfigured: boolean;
+    clientIdHint: string | null;
+    requiredApis: string[];
+    requiredScopes: string[];
+  };
   driveRootFolderId: string | null;
   driveRootFolderName: string;
   driveSubfolders: WorkspaceSubfolderMap;
@@ -391,8 +267,6 @@ export interface GoogleWorkspaceSettingsDto {
     tabsUpdated: string[];
   } | null;
   docsTemplates: GoogleDocsTemplateConfig[];
-  gmailTemplates: GmailTemplateConfig[];
-  gmailSenderName: string;
   updatedByName: string | null;
   updatedAt: string | null;
 }
@@ -424,4 +298,161 @@ export function interpolateWorkspaceTemplate(
       ? String(val)
       : '-';
   });
+}
+
+export type PaymentDriveDocKind =
+  | 'RINCIAN_BIAYA_PENDIDIKAN'
+  | 'RINCIAN_BIAYA_SERAGAM'
+  | 'GABUNGAN_BIAYA_DAN_SERAGAM'
+  | 'KUITANSI_PEMBAYARAN'
+  | 'BUKTI_BAYAR_AWAL';
+
+export const PAYMENT_DRIVE_DOC_KIND_LABELS: Record<PaymentDriveDocKind, string> = {
+  RINCIAN_BIAYA_PENDIDIKAN: 'Rincian Biaya Pendidikan & Dana Siswa',
+  RINCIAN_BIAYA_SERAGAM: 'Rincian Biaya Seragam',
+  GABUNGAN_BIAYA_DAN_SERAGAM: 'Gabungan Rincian Biaya Pendidikan & Seragam',
+  KUITANSI_PEMBAYARAN: 'Kuitansi Resmi Pembayaran',
+  BUKTI_BAYAR_AWAL: 'Bukti Pembayaran Awal',
+};
+
+export type ApplicantDocumentDriveSyncStatus =
+  | 'TERSIMPAN_DI_DRIVE'
+  | 'PERUBAHAN_BELUM_DIUNGGAH'
+  | 'BELUM_DIUNGGAH'
+  | 'PERLU_UNGGAH_ULANG';
+
+export interface ApplicantDocumentDriveItemStatus {
+  docId: number;
+  documentType: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedAt: string;
+  contentSha256: string;
+  driveStatus: ApplicantDocumentDriveSyncStatus;
+  driveFileId: string | null;
+  driveFileName: string | null;
+  driveFolderId: string | null;
+  driveFolderName: string | null;
+  driveWebViewLink: string | null;
+  driveUploadedAt: string | null;
+  uploadedByName: string | null;
+}
+
+export interface ApplicantDriveSupersededDocItem {
+  id: number;
+  documentType: string;
+  driveFileId: string;
+  driveFileName: string;
+  driveWebViewLink: string | null;
+  supersededByDriveFileId: string | null;
+  uploadedByName: string | null;
+  uploadedAt: string;
+}
+
+export interface ApplicantPaymentDriveArchiveDto {
+  id: number;
+  applicantId: number;
+  registrationNumber: string;
+  applicantName: string;
+  docKind: PaymentDriveDocKind;
+  versionNumber: number;
+  isLatest: boolean;
+  documentDate: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  contentSha256: string;
+  driveFileId: string;
+  driveFolderId: string;
+  driveFolderName: string;
+  driveWebViewLink: string | null;
+  billingSnapshotSummary: Record<string, unknown> | null;
+  uploadedByName: string | null;
+  createdAt: string;
+}
+
+export interface ApplicantDriveStatusResponse {
+  applicantId: number;
+  registrationNumber: string;
+  fullName: string;
+  workspaceConnected: boolean;
+  driveAutoUploadDocs: boolean;
+  applicantFolderId: string | null;
+  applicantFolderName: string | null;
+  applicantFolderUrl: string | null;
+  storageAudit: {
+    totalDocumentsInDb: number;
+    backedUpActiveCount: number;
+    changedSinceBackupCount: number;
+    unbackedCount: number;
+    needsReuploadCount: number;
+    hasInitialPaymentProofInDb: boolean;
+    initialPaymentProofBackedUp: boolean;
+  };
+  documents: ApplicantDocumentDriveItemStatus[];
+  supersededDocuments: ApplicantDriveSupersededDocItem[];
+  paymentArchives: ApplicantPaymentDriveArchiveDto[];
+}
+
+export interface GlobalDriveBackupAuditSummary {
+  totalApplicantsWithDocs: number;
+  totalDocumentsInDb: number;
+  totalDocumentsBackedUpInDrive: number;
+  totalDocumentsNotYetBackedUp: number;
+  totalChangedDocumentsPendingSync: number;
+  totalPaymentArchivesInDrive: number;
+  legacyDocumentsNote: string;
+}
+
+export function sanitizeDrivePathSegment(raw: string): string {
+  return String(raw || '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildApplicantDriveFolderName(
+  registrationNumber: string,
+  fullName: string,
+): string {
+  const reg = sanitizeDrivePathSegment(registrationNumber) || 'NO_REG';
+  const name = sanitizeDrivePathSegment(fullName) || 'Calon_Murid';
+  return `${reg} - ${name}`;
+}
+
+export function buildApplicantDocumentDriveFileName(params: {
+  registrationNumber: string;
+  fullName: string;
+  documentType: string;
+  originalFileName: string;
+}): string {
+  const reg = sanitizeDrivePathSegment(params.registrationNumber).replace(/\s+/g, '_');
+  const name = sanitizeDrivePathSegment(params.fullName).replace(/\s+/g, '_');
+  const docType = sanitizeDrivePathSegment(params.documentType).replace(/\s+/g, '_');
+  const rawOrig = sanitizeDrivePathSegment(params.originalFileName || 'dokumen').replace(/\s+/g, '_');
+  const cleanOrig = rawOrig.startsWith(`${reg}_`) ? rawOrig.slice(reg.length + 1) : rawOrig;
+  return `${reg}_${name}_${docType}_${cleanOrig}`;
+}
+
+export function buildPaymentArchiveDriveFileName(params: {
+  registrationNumber: string;
+  fullName: string;
+  docKind: PaymentDriveDocKind;
+  documentDate: string;
+  versionNumber: number;
+}): string {
+  const reg = sanitizeDrivePathSegment(params.registrationNumber).replace(/\s+/g, '_');
+  const name = sanitizeDrivePathSegment(params.fullName).replace(/\s+/g, '_');
+  const dateTag = sanitizeDrivePathSegment(params.documentDate || new Date().toISOString().slice(0, 10)).replace(/\s+/g, '-');
+  const kindSlugMap: Record<PaymentDriveDocKind, string> = {
+    RINCIAN_BIAYA_PENDIDIKAN: 'Rincian_Biaya_Pendidikan',
+    RINCIAN_BIAYA_SERAGAM: 'Rincian_Biaya_Seragam',
+    GABUNGAN_BIAYA_DAN_SERAGAM: 'Gabungan_Biaya_Pendidikan_Seragam',
+    KUITANSI_PEMBAYARAN: 'Kuitansi_Pembayaran',
+    BUKTI_BAYAR_AWAL: 'Bukti_Pembayaran_Awal',
+  };
+  const kindLabel = kindSlugMap[params.docKind] || 'Dokumen_Pembayaran';
+  const ver = Math.max(1, Math.floor(params.versionNumber || 1));
+  return `${reg}_${name}_${kindLabel}_${dateTag}_v${ver}.pdf`;
 }

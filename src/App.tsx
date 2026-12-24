@@ -50,8 +50,8 @@ import { SchoolLogo } from './components/SchoolLogo.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { ToastContainer, type ToastMessage } from './components/Toast.tsx';
+import { ExitConfirmDialog } from './components/ExitConfirmDialog.tsx';
 import { useDashboardExitGuard, useMobileBackGuard } from './hooks/useMobileBackGuard.ts';
-import { clearWorkspaceAccessToken } from './lib/googleWorkspaceAuth.ts';
 import { tryAutoSyncGoogleSheetsIfEnabled } from './lib/workspaceClient.ts';
 
 type NavSection =
@@ -87,6 +87,7 @@ export default function App() {
 
   const [years, setYears] = useState<AcademicYear[]>([]);
   const [selectedYearId, setSelectedYearId] = useState<number | null>(null);
+  const [selectedWave, setSelectedWave] = useState<string>('all');
 
   const [dashboardStats, setDashboardStats] = useState<DashboardStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -100,6 +101,8 @@ export default function App() {
   const [detailApplicant, setDetailApplicant] = useState<ApplicantDetail | null>(null);
   const [paymentApplicant, setPaymentApplicant] = useState<ApplicantDetail | null>(null);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const [exitConfirmLoading, setExitConfirmLoading] = useState(false);
 
   // Toast stack
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -131,12 +134,7 @@ export default function App() {
   );
   useDashboardExitGuard(
     Boolean(user) && activeNav === 'DASHBOARD',
-    () =>
-      pushToast(
-        'info',
-        'Tekan kembali sekali lagi untuk keluar',
-        'Anda berada di Dashboard Utama SPMB.',
-      ),
+    () => setExitConfirmOpen(true),
   );
 
   // Apply dark mode class on <html>
@@ -167,10 +165,18 @@ export default function App() {
 
     const handleAuthExpired = () => {
       if (!mounted || !userRef.current) return;
-      clearWorkspaceAccessToken();
       setUser(null);
       setDashboardStats(null);
       setYears([]);
+      setSelectedYearId(null);
+      setSelectedWave('all');
+      setSettings(null);
+      setNotifications([]);
+      setDetailApplicant(null);
+      setEditingApplicant(null);
+      setPaymentApplicant(null);
+      setFormOpen(false);
+      setLoadingStats(false);
       pushToast(
         'warning',
         'Sesi Login Berakhir',
@@ -218,6 +224,7 @@ export default function App() {
   const loadWorkspaceData = useCallback(
     async (overrideYearId?: number | null) => {
       if (!user) return;
+      setLoadingStats(true);
       try {
         const [yrRes, stRes, notifRes] = await Promise.all([
           apiFetch<{ years: AcademicYear[] }>('/api/academic-years'),
@@ -238,19 +245,29 @@ export default function App() {
         });
         setNotifications(notifRes.notifications);
 
+        const targetYearId =
+          overrideYearId === undefined ? selectedYearId : overrideYearId;
         const activeYr =
-          yrRes.years.find((y) => y.id === (overrideYearId ?? selectedYearId)) ||
+          (targetYearId !== null
+            ? yrRes.years.find((y) => y.id === targetYearId)
+            : undefined) ||
           yrRes.years.find((y) => y.isActive) ||
           yrRes.years[0] ||
           null;
 
         if (activeYr) {
           setSelectedYearId(activeYr.id);
-          setLoadingStats(true);
+          const waveQuery =
+            selectedWave && selectedWave !== 'all'
+              ? `&registrationWave=${encodeURIComponent(selectedWave)}`
+              : '';
           const dashRes = await apiFetch<DashboardStats>(
-            `/api/dashboard/stats?academicYearId=${activeYr.id}`,
+            `/api/dashboard/stats?academicYearId=${activeYr.id}${waveQuery}`,
           );
           setDashboardStats(dashRes);
+        } else {
+          setSelectedYearId(null);
+          setDashboardStats(null);
         }
       } catch (err) {
         pushToast(
@@ -262,21 +279,25 @@ export default function App() {
         setLoadingStats(false);
       }
     },
-    [user, selectedYearId, pushToast],
+    [user, selectedYearId, selectedWave, pushToast],
   );
 
   useEffect(() => {
     if (user) {
-      loadWorkspaceData();
+      void loadWorkspaceData(null);
     }
   }, [user]);
 
-  // Refresh dashboard stats whenever selectedYearId changes
+  // Refresh dashboard stats whenever selectedYearId or selectedWave changes
   useEffect(() => {
     if (!user || !selectedYearId) return;
     let active = true;
     setLoadingStats(true);
-    apiFetch<DashboardStats>(`/api/dashboard/stats?academicYearId=${selectedYearId}`)
+    const waveQuery =
+      selectedWave && selectedWave !== 'all'
+        ? `&registrationWave=${encodeURIComponent(selectedWave)}`
+        : '';
+    apiFetch<DashboardStats>(`/api/dashboard/stats?academicYearId=${selectedYearId}${waveQuery}`)
       .then((res) => {
         if (active) setDashboardStats(res);
       })
@@ -287,14 +308,18 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [user, selectedYearId, refreshCounter]);
+  }, [user, selectedYearId, selectedWave, refreshCounter]);
 
   // Real-time background polling (30s) for live admission monitoring
   useEffect(() => {
     if (!user) return;
     const interval = setInterval(() => {
       if (selectedYearId) {
-        apiFetch<DashboardStats>(`/api/dashboard/stats?academicYearId=${selectedYearId}`)
+        const waveQuery =
+          selectedWave && selectedWave !== 'all'
+            ? `&registrationWave=${encodeURIComponent(selectedWave)}`
+            : '';
+        apiFetch<DashboardStats>(`/api/dashboard/stats?academicYearId=${selectedYearId}${waveQuery}`)
           .then(setDashboardStats)
           .catch(() => {});
       }
@@ -303,7 +328,7 @@ export default function App() {
         .catch(() => {});
     }, 30000);
     return () => clearInterval(interval);
-  }, [user, selectedYearId]);
+  }, [user, selectedYearId, selectedWave]);
 
   // Automatic server re-sync when internet reconnects after offline state
   useEffect(() => {
@@ -328,7 +353,6 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    clearWorkspaceAccessToken();
     try {
       await signOut(auth);
     } catch {
@@ -338,8 +362,29 @@ export default function App() {
     setUser(null);
     setDashboardStats(null);
     setYears([]);
+    setSelectedYearId(null);
+    setSelectedWave('all');
+    setSettings(null);
+    setNotifications([]);
+    setDetailApplicant(null);
+    setEditingApplicant(null);
+    setPaymentApplicant(null);
+    setFormOpen(false);
+    setExitConfirmOpen(false);
+    setExitConfirmLoading(false);
+    setLoadingStats(false);
     setActiveNav('DASHBOARD');
     pushToast('info', 'Keluar Sistem', 'Anda telah keluar dengan aman.');
+  };
+
+  const handleConfirmExit = async () => {
+    setExitConfirmLoading(true);
+    try {
+      await handleLogout();
+    } finally {
+      setExitConfirmLoading(false);
+      setExitConfirmOpen(false);
+    }
   };
 
   const openApplicantDetail = async (id: number) => {
@@ -884,7 +929,9 @@ export default function App() {
               loading={loadingStats}
               years={years}
               selectedYearId={selectedYearId}
+              selectedWave={selectedWave}
               onSelectYear={(id) => setSelectedYearId(id)}
+              onSelectWave={(wave) => setSelectedWave(wave)}
               onAddApplicant={() => {
                 setEditingApplicant(null);
                 setFormOpen(true);
@@ -901,11 +948,14 @@ export default function App() {
               user={user}
               years={years}
               selectedYearId={selectedYearId}
+              selectedWave={selectedWave}
+              settings={settings}
               logoData={branding.logoData}
               schoolName={branding.schoolName}
               onSelectYear={(val) => {
                 if (val !== 'all') setSelectedYearId(val);
               }}
+              onSelectWave={(wave) => setSelectedWave(wave)}
               onAddApplicant={() => {
                 setEditingApplicant(null);
                 setFormOpen(true);
@@ -940,6 +990,7 @@ export default function App() {
               settings={settings}
               refreshTrigger={refreshCounter}
               onOpenPaymentModal={openPaymentModal}
+              onSettingsUpdated={() => loadWorkspaceData(selectedYearId)}
               onToast={pushToast}
             />
           )}
@@ -1041,6 +1092,12 @@ export default function App() {
         onToast={pushToast}
       />
 
+      <ExitConfirmDialog
+        open={exitConfirmOpen}
+        loading={exitConfirmLoading}
+        onCancel={() => setExitConfirmOpen(false)}
+        onConfirm={handleConfirmExit}
+      />
       <OfflineIndicator />
       <ToastContainer
         toasts={toasts}

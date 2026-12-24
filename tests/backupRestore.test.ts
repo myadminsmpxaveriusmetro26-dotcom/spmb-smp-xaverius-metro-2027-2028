@@ -90,6 +90,7 @@ CREATE TABLE applicants (
   residence_choice TEXT NOT NULL DEFAULT 'Orang Tua/Wali',
   additional_notes TEXT,
   registration_mode TEXT NOT NULL DEFAULT 'Pendaftaran Offline',
+  registration_wave TEXT,
   current_status TEXT NOT NULL DEFAULT 'Menunggu Verifikasi',
   file_return_status TEXT NOT NULL DEFAULT 'Belum kembali',
   file_submitted_date TEXT,

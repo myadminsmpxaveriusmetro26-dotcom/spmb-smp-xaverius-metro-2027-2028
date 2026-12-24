@@ -16,7 +16,6 @@ import {
   History,
   Link2,
   Loader2,
-  Mail,
   Megaphone,
   Printer,
   RefreshCw,
@@ -66,8 +65,16 @@ import {
   formatTpaSortModeLabel,
   resolveEffectiveTpaDocumentType,
   type TpaIntegrationDiagnosticResponse,
+  type TpaSummaryStats,
   type TpaSyncResult,
 } from '../lib/tpa.ts';
+import {
+  REGISTRATION_WAVES,
+  REGISTRATION_WAVE_UNASSIGNED_KEY,
+  REGISTRATION_WAVE_UNASSIGNED_LABEL,
+  formatRegistrationWaveLabel,
+  normalizeRegistrationWave,
+} from '../lib/constants.ts';
 import {
   buildTpaAnnouncementPrintHtml,
   buildTpaRecapPrintHtml,
@@ -78,7 +85,7 @@ import {
 } from '../lib/tpaPrintPdf.ts';
 import { PrintPreviewModal } from './PrintPreviewModal.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
-import { GmailComposeModal, GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
+import { GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
 
 type TpaSubTab =
   | 'PESERTA'
@@ -163,6 +170,92 @@ function sortParticipantsList(
   });
 }
 
+function waveBadgeClasses(wave?: string | null): string {
+  const normalized = normalizeRegistrationWave(wave);
+  if (normalized === 'Gelombang 1') {
+    return 'border-blue-200 bg-blue-50 text-[#102A56] dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200';
+  }
+  if (normalized === 'Gelombang 2') {
+    return 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+  }
+  if (normalized === 'Gelombang 3') {
+    return 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-300';
+  }
+  return 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+}
+
+function matchesSelectedWave(
+  rawWave: string | null | undefined,
+  selectedWave: string,
+): boolean {
+  if (selectedWave === 'all') return true;
+  const normalized = normalizeRegistrationWave(rawWave);
+  if (selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY) {
+    return normalized === null;
+  }
+  return normalized === selectedWave;
+}
+
+function getWaveFilterLabel(selectedWave: string): string {
+  if (selectedWave === 'all') return 'Semua Gelombang';
+  if (selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY) {
+    return REGISTRATION_WAVE_UNASSIGNED_LABEL;
+  }
+  return normalizeRegistrationWave(selectedWave) || 'Semua Gelombang';
+}
+
+function computeTpaSummaryStats(list: TpaParticipantRow[]): TpaSummaryStats {
+  const scoredValues = list
+    .map((p) => p.score)
+    .filter((v): v is number => v !== null && v !== undefined);
+  const attendedCount = list.filter((p) => p.hasAttended).length;
+  return {
+    totalApplicants: list.length,
+    attendedCount,
+    notAttendedCount: list.length - attendedCount,
+    scoredCount: scoredValues.length,
+    acceptedCount: list.filter((p) => p.resultStatus === 'DITERIMA').length,
+    notAcceptedCount: list.filter((p) => p.resultStatus === 'BELUM DITERIMA').length,
+    pendingScoreCount: list.filter((p) => p.resultStatus === 'BELUM DIINPUT').length,
+    highestScore: scoredValues.length > 0 ? Math.max(...scoredValues) : null,
+    lowestScore: scoredValues.length > 0 ? Math.min(...scoredValues) : null,
+    averageScore:
+      scoredValues.length > 0
+        ? Number(
+            (scoredValues.reduce((acc, v) => acc + v, 0) / scoredValues.length).toFixed(2),
+          )
+        : null,
+  };
+}
+
+function summarizeAnnouncementWaves(ann: TpaAnnouncementItem): {
+  label: string;
+  keys: Set<string>;
+} {
+  const keys = new Set<string>();
+  for (const item of ann.snapshotItems || []) {
+    const w = normalizeRegistrationWave(item.registrationWave);
+    keys.add(w ?? REGISTRATION_WAVE_UNASSIGNED_KEY);
+  }
+  if (keys.size === 0) {
+    return { label: REGISTRATION_WAVE_UNASSIGNED_LABEL, keys };
+  }
+  if (keys.size === 1) {
+    const [only] = Array.from(keys);
+    return {
+      label: only === REGISTRATION_WAVE_UNASSIGNED_KEY ? REGISTRATION_WAVE_UNASSIGNED_LABEL : only,
+      keys,
+    };
+  }
+  const ordered = ['Gelombang 1', 'Gelombang 2', 'Gelombang 3', REGISTRATION_WAVE_UNASSIGNED_KEY]
+    .filter((k) => keys.has(k))
+    .map((k) => (k === REGISTRATION_WAVE_UNASSIGNED_KEY ? REGISTRATION_WAVE_UNASSIGNED_LABEL : k));
+  return {
+    label: ordered.length <= 2 ? ordered.join(' & ') : 'Lintas Gelombang',
+    keys,
+  };
+}
+
 export const TpaView: React.FC<TpaViewProps> = ({
   user,
   years,
@@ -173,9 +266,16 @@ export const TpaView: React.FC<TpaViewProps> = ({
   onToast,
 }) => {
   const canEdit = Boolean(user.permissions.canVerifyApplicant);
+  const canManageWave = Boolean(
+    user.role === 'ADMINISTRATOR' ||
+      user.permissions.canEditApplicant ||
+      user.permissions.canVerifyApplicant,
+  );
   const isAdmin = user.role === 'ADMINISTRATOR';
 
   const [activeTab, setActiveTab] = useState<TpaSubTab>('PESERTA');
+  const [selectedWave, setSelectedWave] = useState<string>('all');
+  const [updatingWaveId, setUpdatingWaveId] = useState<number | null>(null);
   const [workspace, setWorkspace] = useState<TpaWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -263,7 +363,6 @@ export const TpaView: React.FC<TpaViewProps> = ({
 
   // Google Workspace modals
   const [workspaceDocsOpen, setWorkspaceDocsOpen] = useState(false);
-  const [workspaceGmailOpen, setWorkspaceGmailOpen] = useState(false);
 
   const syncDraftsFromWorkspace = useCallback((data: TpaWorkspaceResponse) => {
     setThresholdInput(String(data.passingScore));
@@ -317,7 +416,44 @@ export const TpaView: React.FC<TpaViewProps> = ({
     years.find((y) => y.id === selectedYearId)?.code ||
     '-';
 
-  // Dirty row tracking for Tab 2
+  const waveCounts = useMemo(() => {
+    let wave1 = 0;
+    let wave2 = 0;
+    let wave3 = 0;
+    let unassigned = 0;
+    for (const p of participants) {
+      const w = normalizeRegistrationWave(p.registrationWave);
+      if (w === 'Gelombang 1') wave1 += 1;
+      else if (w === 'Gelombang 2') wave2 += 1;
+      else if (w === 'Gelombang 3') wave3 += 1;
+      else unassigned += 1;
+    }
+    return { total: participants.length, wave1, wave2, wave3, unassigned };
+  }, [participants]);
+
+  const selectedWaveLabel = useMemo(() => getWaveFilterLabel(selectedWave), [selectedWave]);
+
+  const waveParticipants = useMemo(
+    () => participants.filter((p) => matchesSelectedWave(p.registrationWave, selectedWave)),
+    [participants, selectedWave],
+  );
+
+  const waveSummary = useMemo(
+    () => computeTpaSummaryStats(waveParticipants),
+    [waveParticipants],
+  );
+
+  // Keep announcement selection strictly scoped to the currently active wave so waves never mix
+  useEffect(() => {
+    if (selectedWave === 'all') return;
+    const validWaveIds = new Set(waveParticipants.map((p) => p.applicantId));
+    setSelectedApplicantIds((prev) => {
+      const next = prev.filter((id) => validWaveIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectedWave, waveParticipants]);
+
+  // Dirty row tracking for Tab 2 (tracked across all waves so switching waves never loses drafts)
   const dirtyEntries = useMemo(() => {
     const dirty: Array<{
       applicantId: number;
@@ -353,10 +489,15 @@ export const TpaView: React.FC<TpaViewProps> = ({
     return dirty;
   }, [participants, scoreDrafts]);
 
-  // Tab 1 filtered participants
+  const dirtyEntriesInWaveCount = useMemo(() => {
+    const waveSet = new Set(waveParticipants.map((p) => p.applicantId));
+    return dirtyEntries.filter((e) => waveSet.has(e.applicantId)).length;
+  }, [dirtyEntries, waveParticipants]);
+
+  // Tab 1 filtered participants (scoped to selected wave)
   const filteredPeserta = useMemo(() => {
     const q = searchPeserta.trim().toLowerCase();
-    return participants.filter((p) => {
+    return waveParticipants.filter((p) => {
       if (q) {
         const hay =
           `${p.registrationNumber} ${p.fullName} ${p.originSchoolName}`.toLowerCase();
@@ -369,12 +510,12 @@ export const TpaView: React.FC<TpaViewProps> = ({
       if (filterPeserta === 'BELUM_IKUT') return !p.hasAttended;
       return true;
     });
-  }, [participants, searchPeserta, filterPeserta]);
+  }, [waveParticipants, searchPeserta, filterPeserta]);
 
-  // Tab 2 filtered participants
+  // Tab 2 filtered participants (scoped to selected wave)
   const filteredInputRows = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
-    return participants.filter((p) => {
+    return waveParticipants.filter((p) => {
       if (filterInputOnlyPending && p.score !== null) return false;
       if (q) {
         const hay =
@@ -383,12 +524,12 @@ export const TpaView: React.FC<TpaViewProps> = ({
       }
       return true;
     });
-  }, [participants, searchInput, filterInputOnlyPending]);
+  }, [waveParticipants, searchInput, filterInputOnlyPending]);
 
-  // Tab 3 Recap filtered & sorted
+  // Tab 3 Recap filtered & sorted (scoped to selected wave)
   const filteredRecapRows = useMemo(() => {
     const q = searchRecap.trim().toLowerCase();
-    const list = participants.filter((p) => {
+    const list = waveParticipants.filter((p) => {
       if (recapResultFilter !== 'SEMUA' && p.resultStatus !== recapResultFilter) {
         return false;
       }
@@ -400,12 +541,24 @@ export const TpaView: React.FC<TpaViewProps> = ({
       return true;
     });
     return sortParticipantsList(list, recapSort);
-  }, [participants, searchRecap, recapSort, recapResultFilter]);
+  }, [waveParticipants, searchRecap, recapSort, recapResultFilter]);
 
-  // Tab 5 Announcement candidate pool
+  // Tab 4 history filtered to selected wave (always keeps global threshold changes)
+  const filteredHistory = useMemo(() => {
+    const all = workspace?.history || [];
+    if (selectedWave === 'all') return all;
+    return all.filter(
+      (h) =>
+        h.actionType === 'THRESHOLD_CHANGE' ||
+        h.applicantId === null ||
+        matchesSelectedWave(h.registrationWave, selectedWave),
+    );
+  }, [workspace?.history, selectedWave]);
+
+  // Tab 5 Announcement candidate pool (scoped to selected wave)
   const announcementPool = useMemo(() => {
     const q = announceSearch.trim().toLowerCase();
-    const list = participants.filter((p) => {
+    const list = waveParticipants.filter((p) => {
       if (announceFilter === 'DITERIMA' && p.resultStatus !== 'DITERIMA') return false;
       if (announceFilter === 'BELUM_DITERIMA' && p.resultStatus !== 'BELUM DITERIMA') {
         return false;
@@ -419,7 +572,14 @@ export const TpaView: React.FC<TpaViewProps> = ({
       return true;
     });
     return sortParticipantsList(list, announceSort);
-  }, [participants, announceFilter, announceSearch, announceSort]);
+  }, [waveParticipants, announceFilter, announceSearch, announceSort]);
+
+  // Tab 6 Announcements filtered to selected wave (Semua Gelombang shows every legacy & new record)
+  const filteredAnnouncements = useMemo(() => {
+    const list = workspace?.announcements || [];
+    if (selectedWave === 'all') return list;
+    return list.filter((ann) => summarizeAnnouncementWaves(ann).keys.has(selectedWave));
+  }, [workspace?.announcements, selectedWave]);
 
   const participantMap = useMemo(
     () => new Map(participants.map((p) => [p.applicantId, p])),
@@ -450,6 +610,7 @@ export const TpaView: React.FC<TpaViewProps> = ({
         birthDate: p.birthDate ?? null,
         address: p.address ?? null,
         registrationPath: p.registrationPath ?? null,
+        registrationWave: normalizeRegistrationWave(p.registrationWave),
         score: p.score,
         passingScore: passing,
         resultStatus: label,
@@ -578,6 +739,55 @@ export const TpaView: React.FC<TpaViewProps> = ({
       );
     } finally {
       setSavingRowId(null);
+    }
+  };
+
+  const handleUpdateApplicantWave = async (applicantId: number, rawWave: string) => {
+    if (!canManageWave) return;
+    const nextWave =
+      rawWave === '' || rawWave === REGISTRATION_WAVE_UNASSIGNED_KEY
+        ? null
+        : normalizeRegistrationWave(rawWave);
+
+    setUpdatingWaveId(applicantId);
+    try {
+      await apiFetch(`/api/applicants/${applicantId}/wave`, {
+        method: 'PATCH',
+        body: JSON.stringify({ registrationWave: nextWave }),
+      });
+      setWorkspace((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.applicantId === applicantId ? { ...p, registrationWave: nextWave } : p,
+          ),
+          history: prev.history.map((h) =>
+            h.applicantId === applicantId ? { ...h, registrationWave: nextWave } : h,
+          ),
+          announcements: prev.announcements.map((ann) => ({
+            ...ann,
+            snapshotItems: ann.snapshotItems.map((item) =>
+              item.applicantId === applicantId
+                ? { ...item, registrationWave: nextWave }
+                : item,
+            ),
+          })),
+        };
+      });
+      onToast(
+        'success',
+        'Gelombang Peserta Diperbarui',
+        `Peserta ditetapkan ke ${nextWave || REGISTRATION_WAVE_UNASSIGNED_LABEL}.`,
+      );
+    } catch (err) {
+      onToast(
+        'error',
+        'Gagal Memperbarui Gelombang',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setUpdatingWaveId(null);
     }
   };
 
@@ -764,23 +974,25 @@ export const TpaView: React.FC<TpaViewProps> = ({
     if (!workspace) return;
     const html = buildTpaRecapPrintHtml(
       filteredRecapRows,
-      workspace.summary,
+      waveSummary,
       workspace.passingScore,
       activeYearCode,
       settings,
+      selectedWaveLabel,
     );
     setPreviewState({
       open: true,
-      title: `Pratinjau Cetak Rekapitulasi Nilai TPA — TA ${activeYearCode}`,
+      title: `Pratinjau Cetak Rekapitulasi Nilai TPA — TA ${activeYearCode} (${selectedWaveLabel})`,
       subtitle: `${filteredRecapRows.length} peserta · Batas kelulusan ${workspace.passingScore}`,
       html,
       onDownloadPdf: () =>
         downloadTpaRecapPdf(
           filteredRecapRows,
-          workspace.summary,
+          waveSummary,
           workspace.passingScore,
           activeYearCode,
           settings,
+          selectedWaveLabel,
         ),
     });
   };
@@ -1184,7 +1396,7 @@ function syncAllSheetRowsToSpmb() {
     },
   ];
 
-  const summary = workspace?.summary;
+  const summary = waveSummary;
 
   return (
     <div className="space-y-6">
@@ -1232,22 +1444,94 @@ function syncAllSheetRowsToSpmb() {
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Segarkan</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceDocsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
+            {(user.role === 'ADMINISTRATOR' ||
+              user.permissions.canVerifyApplicant ||
+              user.permissions.canExportReports ||
+              user.permissions.canManageSettings) && (
+              <button
+                type="button"
+                onClick={() => setWorkspaceDocsOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Google Docs</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Pilihan Gelombang Pendaftaran (tepat di bawah pilihan Tahun Ajaran) */}
+        <div className="mt-4 flex flex-col gap-2.5 border-t border-white/15 pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="hidden sm:flex flex-wrap items-center gap-2" role="tablist" aria-label="Pilih Gelombang TPA">
+            <span className="mr-1 text-[11px] font-semibold text-[#DBEAFE]">
+              Gelombang:
+            </span>
+            {[
+              { key: 'all', label: 'Semua Gelombang', count: waveCounts.total },
+              { key: 'Gelombang 1', label: 'Gelombang 1', count: waveCounts.wave1 },
+              { key: 'Gelombang 2', label: 'Gelombang 2', count: waveCounts.wave2 },
+              { key: 'Gelombang 3', label: 'Gelombang 3', count: waveCounts.wave3 },
+              ...(waveCounts.unassigned > 0 || selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY
+                ? [
+                    {
+                      key: REGISTRATION_WAVE_UNASSIGNED_KEY,
+                      label: REGISTRATION_WAVE_UNASSIGNED_LABEL,
+                      count: waveCounts.unassigned,
+                    },
+                  ]
+                : []),
+            ].map((item) => {
+              const active = selectedWave === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedWave(item.key)}
+                  className={`inline-flex min-h-[36px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-white bg-white text-[#102A56] shadow-xs'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                      active ? 'bg-[#DBEAFE] text-[#102A56]' : 'bg-white/20 text-white'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col gap-1 sm:hidden">
+            <label
+              htmlFor="tpa-wave-mobile-select"
+              className="text-[11px] font-semibold text-[#DBEAFE]"
             >
-              <FileText className="h-3.5 w-3.5" />
-              <span>Google Docs</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceGmailOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200/40 bg-sky-500/25 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500/35"
+              Filter Gelombang
+            </label>
+            <select
+              id="tpa-wave-mobile-select"
+              value={selectedWave}
+              onChange={(e) => setSelectedWave(e.target.value)}
+              aria-label="Dropdown Pilih Gelombang TPA"
+              className="w-full rounded-xl border border-white/25 bg-white/15 px-3 py-2 text-xs font-bold text-white focus:outline-none [&>option]:text-slate-900"
             >
-              <Mail className="h-3.5 w-3.5" />
-              <span>Kirim Gmail</span>
-            </button>
+            <option value="all">Semua Gelombang ({waveCounts.total})</option>
+            <option value="Gelombang 1">Gelombang 1 ({waveCounts.wave1})</option>
+            <option value="Gelombang 2">Gelombang 2 ({waveCounts.wave2})</option>
+            <option value="Gelombang 3">Gelombang 3 ({waveCounts.wave3})</option>
+            {(waveCounts.unassigned > 0 || selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY) && (
+              <option value={REGISTRATION_WAVE_UNASSIGNED_KEY}>
+                {REGISTRATION_WAVE_UNASSIGNED_LABEL} ({waveCounts.unassigned})
+              </option>
+            )}
+          </select>
           </div>
         </div>
       </div>
@@ -1274,7 +1558,7 @@ function syncAllSheetRowsToSpmb() {
                   {dirtyEntries.length}
                 </span>
               )}
-              {tab.id === 'RIWAYAT' && (workspace?.announcements.length || 0) > 0 && (
+              {tab.id === 'RIWAYAT' && filteredAnnouncements.length > 0 && (
                 <span
                   className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                     active
@@ -1282,7 +1566,7 @@ function syncAllSheetRowsToSpmb() {
                       : 'bg-blue-50 text-[#2563EB] dark:bg-blue-950 dark:text-blue-300'
                   }`}
                 >
-                  {workspace?.announcements.length}
+                  {filteredAnnouncements.length}
                 </span>
               )}
             </button>
@@ -1392,6 +1676,7 @@ function syncAllSheetRowsToSpmb() {
                     <th className="px-4 py-3">Nomor Pendaftaran</th>
                     <th className="px-4 py-3">Nama Lengkap</th>
                     <th className="px-4 py-3">Asal Sekolah</th>
+                    <th className="px-4 py-3 text-center">Gelombang</th>
                     <th className="px-4 py-3 text-center">Status Pendaftaran</th>
                     <th className="px-4 py-3 text-center">Status TPA</th>
                     <th className="px-4 py-3 text-center">Nilai TPA</th>
@@ -1401,8 +1686,20 @@ function syncAllSheetRowsToSpmb() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredPeserta.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-400">
-                        Tidak ada peserta yang sesuai dengan filter pencarian.
+                      <td colSpan={9} className="px-4 py-12 text-center text-sm text-slate-400">
+                        <p>
+                          Belum ada peserta TPA pada <strong>{selectedWaveLabel}</strong> sesuai
+                          filter pencarian.
+                        </p>
+                        {selectedWave !== 'all' && waveCounts.total > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedWave('all')}
+                            className="mt-2.5 inline-flex items-center rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#102A56] hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300"
+                          >
+                            Tampilkan Semua Gelombang ({waveCounts.total})
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -1422,6 +1719,38 @@ function syncAllSheetRowsToSpmb() {
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
                           {p.originSchoolName}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {canManageWave ? (
+                            <select
+                              value={normalizeRegistrationWave(p.registrationWave) || REGISTRATION_WAVE_UNASSIGNED_KEY}
+                              disabled={updatingWaveId === p.applicantId}
+                              onChange={(e) =>
+                                void handleUpdateApplicantWave(p.applicantId, e.target.value)
+                              }
+                              aria-label={`Atur gelombang ${p.fullName}`}
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-semibold focus:outline-none disabled:opacity-60 ${waveBadgeClasses(
+                                p.registrationWave,
+                              )}`}
+                            >
+                              <option value={REGISTRATION_WAVE_UNASSIGNED_KEY}>
+                                {REGISTRATION_WAVE_UNASSIGNED_LABEL}
+                              </option>
+                              {REGISTRATION_WAVES.map((w) => (
+                                <option key={w} value={w}>
+                                  {w}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span
+                              className={`inline-block rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap ${waveBadgeClasses(
+                                p.registrationWave,
+                              )}`}
+                            >
+                              {formatRegistrationWaveLabel(p.registrationWave)}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-center text-xs font-medium text-slate-700 dark:text-slate-300">
                           {p.currentStatus}
@@ -1466,41 +1795,89 @@ function syncAllSheetRowsToSpmb() {
 
           {/* Mobile Cards */}
           <div className="space-y-3 md:hidden">
-            {filteredPeserta.map((p, idx) => (
-              <div
-                key={p.applicantId}
-                className="rounded-2xl border border-[#E2E8F0] bg-white p-4 space-y-2.5 dark:border-slate-800 dark:bg-[#0F1E3A]"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-300">
-                      #{idx + 1} · {p.registrationNumber}
-                    </p>
-                    <p className="text-sm font-bold text-[#102A56] dark:text-white">
-                      {p.fullName}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {p.originSchoolName}
-                    </p>
-                  </div>
-                  <span
-                    className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${resultBadgeClasses(
-                      p.resultStatus,
-                    )}`}
+            {filteredPeserta.length === 0 ? (
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center text-xs text-slate-400 dark:border-slate-800 dark:bg-[#0F1E3A]">
+                <p>
+                  Belum ada peserta TPA pada <strong>{selectedWaveLabel}</strong> sesuai filter
+                  pencarian.
+                </p>
+                {selectedWave !== 'all' && waveCounts.total > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWave('all')}
+                    className="mt-2.5 inline-flex items-center rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#102A56] hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300"
                   >
-                    {formatTpaResultLabel(p.resultStatus)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
-                  <span className="text-slate-500">
-                    {p.hasAttended ? 'Sudah Mengikuti TPA' : 'Belum Mengikuti TPA'}
-                  </span>
-                  <span className="font-mono font-bold text-[#102A56] dark:text-white">
-                    Nilai: {p.score !== null ? p.score : 'Belum Diinput'}
-                  </span>
-                </div>
+                    Tampilkan Semua Gelombang ({waveCounts.total})
+                  </button>
+                )}
               </div>
-            ))}
+            ) : (
+              filteredPeserta.map((p, idx) => (
+                <div
+                  key={p.applicantId}
+                  className="rounded-2xl border border-[#E2E8F0] bg-white p-4 space-y-2.5 dark:border-slate-800 dark:bg-[#0F1E3A]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-300">
+                        #{idx + 1} · {p.registrationNumber}
+                      </p>
+                      <p className="text-sm font-bold text-[#102A56] dark:text-white">
+                        {p.fullName}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {p.originSchoolName}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${resultBadgeClasses(
+                        p.resultStatus,
+                      )}`}
+                    >
+                      {formatTpaResultLabel(p.resultStatus)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
+                    {canManageWave ? (
+                      <select
+                        value={normalizeRegistrationWave(p.registrationWave) || REGISTRATION_WAVE_UNASSIGNED_KEY}
+                        disabled={updatingWaveId === p.applicantId}
+                        onChange={(e) =>
+                          void handleUpdateApplicantWave(p.applicantId, e.target.value)
+                        }
+                        aria-label={`Atur gelombang ${p.fullName}`}
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-semibold focus:outline-none disabled:opacity-60 ${waveBadgeClasses(
+                          p.registrationWave,
+                        )}`}
+                      >
+                        <option value={REGISTRATION_WAVE_UNASSIGNED_KEY}>
+                          {REGISTRATION_WAVE_UNASSIGNED_LABEL}
+                        </option>
+                        {REGISTRATION_WAVES.map((w) => (
+                          <option key={w} value={w}>
+                            {w}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${waveBadgeClasses(
+                          p.registrationWave,
+                        )}`}
+                      >
+                        {formatRegistrationWaveLabel(p.registrationWave)}
+                      </span>
+                    )}
+                    <span className="text-slate-500">
+                      {p.hasAttended ? 'Sudah Mengikuti TPA' : 'Belum Mengikuti TPA'}
+                    </span>
+                    <span className="font-mono font-bold text-[#102A56] dark:text-white">
+                      Nilai: {p.score !== null ? p.score : 'Belum Diinput'}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
@@ -1545,6 +1922,13 @@ function syncAllSheetRowsToSpmb() {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
+                <span
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${waveBadgeClasses(
+                    selectedWave === 'all' ? null : selectedWave,
+                  )}`}
+                >
+                  {selectedWaveLabel}
+                </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Petugas: <strong className="text-[#102A56] dark:text-white">{user.fullName}</strong>
                 </span>
@@ -1567,6 +1951,13 @@ function syncAllSheetRowsToSpmb() {
                 )}
               </div>
             </div>
+            {dirtyEntries.length > dirtyEntriesInWaveCount && (
+              <p className="mt-2.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                Catatan: Terdapat {dirtyEntries.length - dirtyEntriesInWaveCount} perubahan nilai
+                yang belum disimpan pada gelombang lain; tombol simpan menyimpan semua perubahan
+                tepat ke peserta masing-masing.
+              </p>
+            )}
           </div>
 
           {!canEdit && (
@@ -1592,7 +1983,17 @@ function syncAllSheetRowsToSpmb() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredInputRows.map((p, idx) => {
+                  {filteredInputRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={canEdit ? 8 : 7}
+                        className="px-4 py-10 text-center text-sm text-slate-400"
+                      >
+                        Belum ada peserta TPA pada <strong>{selectedWaveLabel}</strong> sesuai
+                        filter.
+                      </td>
+                    </tr>
+                  ) : filteredInputRows.map((p, idx) => {
                     const draft = scoreDrafts[p.applicantId] || {
                       score: '',
                       hasAttended: false,
@@ -1619,9 +2020,18 @@ function syncAllSheetRowsToSpmb() {
                           {idx + 1}
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-mono text-[11px] font-bold text-[#2563EB] dark:text-blue-300">
-                            {p.registrationNumber}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-mono text-[11px] font-bold text-[#2563EB] dark:text-blue-300">
+                              {p.registrationNumber}
+                            </p>
+                            <span
+                              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${waveBadgeClasses(
+                                p.registrationWave,
+                              )}`}
+                            >
+                              {formatRegistrationWaveLabel(p.registrationWave)}
+                            </span>
+                          </div>
                           <p className="font-semibold text-slate-900 dark:text-white">
                             {p.fullName}
                           </p>
@@ -1721,7 +2131,11 @@ function syncAllSheetRowsToSpmb() {
 
           {/* Mobile Input Cards */}
           <div className="space-y-3 md:hidden">
-            {filteredInputRows.map((p) => {
+            {filteredInputRows.length === 0 ? (
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 text-center text-xs text-slate-400 dark:border-slate-800 dark:bg-[#0F1E3A]">
+                Belum ada peserta TPA pada <strong>{selectedWaveLabel}</strong> sesuai filter.
+              </div>
+            ) : filteredInputRows.map((p) => {
               const draft = scoreDrafts[p.applicantId] || {
                 score: '',
                 hasAttended: false,
@@ -1735,9 +2149,18 @@ function syncAllSheetRowsToSpmb() {
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-300">
-                        {p.registrationNumber}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-300">
+                          {p.registrationNumber}
+                        </p>
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${waveBadgeClasses(
+                            p.registrationWave,
+                          )}`}
+                        >
+                          {formatRegistrationWaveLabel(p.registrationWave)}
+                        </span>
+                      </div>
                       <p className="text-sm font-bold text-[#102A56] dark:text-white">
                         {p.fullName}
                       </p>
@@ -1900,12 +2323,12 @@ function syncAllSheetRowsToSpmb() {
                   Distribusi Keikutsertaan & Hasil Seleksi TPA
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Ringkasan partisipasi dan kelulusan peserta berdasarkan data nilai terkini TA{' '}
-                  {activeYearCode}.
+                  Ringkasan partisipasi dan kelulusan peserta ({selectedWaveLabel}) berdasarkan data
+                  nilai terkini TA {activeYearCode}.
                 </p>
               </div>
               <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Total Peserta: {summary?.totalApplicants ?? 0}
+                Total Peserta ({selectedWaveLabel}): {summary?.totalApplicants ?? 0}
               </span>
             </div>
             <div className="mt-4 h-64 w-full min-w-0">
@@ -2020,10 +2443,11 @@ function syncAllSheetRowsToSpmb() {
                   onClick={() =>
                     void downloadTpaRecapPdf(
                       filteredRecapRows,
-                      workspace.summary,
+                      waveSummary,
                       workspace.passingScore,
                       activeYearCode,
                       settings,
+                      selectedWaveLabel,
                     )
                   }
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#102A56] hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -2034,7 +2458,12 @@ function syncAllSheetRowsToSpmb() {
                 <button
                   type="button"
                   onClick={() =>
-                    downloadTpaRecapExcel(filteredRecapRows, workspace.passingScore, activeYearCode)
+                    downloadTpaRecapExcel(
+                      filteredRecapRows,
+                      workspace.passingScore,
+                      activeYearCode,
+                      selectedWaveLabel,
+                    )
                   }
                   className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                 >
@@ -2060,7 +2489,13 @@ function syncAllSheetRowsToSpmb() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredRecapRows.map((p, idx) => (
+                  {filteredRecapRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-400">
+                        Belum ada data rekapitulasi TPA pada <strong>{selectedWaveLabel}</strong>.
+                      </td>
+                    </tr>
+                  ) : filteredRecapRows.map((p, idx) => (
                     <tr
                       key={p.applicantId}
                       className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40"
@@ -2075,7 +2510,9 @@ function syncAllSheetRowsToSpmb() {
                         <p className="font-semibold text-slate-900 dark:text-white">
                           {p.fullName}
                         </p>
-                        <p className="text-[11px] text-slate-400">{p.originSchoolName}</p>
+                        <p className="text-[11px] text-slate-400">
+                          {p.originSchoolName} · {formatRegistrationWaveLabel(p.registrationWave)}
+                        </p>
                       </td>
                       <td className="px-4 py-3 text-center font-mono text-base font-bold text-[#102A56] dark:text-white">
                         {p.score !== null ? (
@@ -2216,10 +2653,10 @@ function syncAllSheetRowsToSpmb() {
                     onChange={(e) => setOverrideApplicantId(e.target.value)}
                     className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   >
-                    <option value="">-- Pilih Calon Murid --</option>
-                    {participants.map((p) => (
+                    <option value="">-- Pilih Calon Murid ({selectedWaveLabel}) --</option>
+                    {waveParticipants.map((p) => (
                       <option key={p.applicantId} value={p.applicantId}>
-                        {p.registrationNumber} — {p.fullName} (Nilai:{' '}
+                        {p.registrationNumber} — {p.fullName} ({formatRegistrationWaveLabel(p.registrationWave)} · Nilai:{' '}
                         {p.score !== null ? p.score : 'Belum Diinput'} ·{' '}
                         {formatTpaResultLabel(p.resultStatus)})
                       </option>
@@ -2298,14 +2735,14 @@ function syncAllSheetRowsToSpmb() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {workspace.history.length === 0 ? (
+                  {filteredHistory.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
-                        Belum ada riwayat perubahan TPA pada tahun ajaran ini.
+                        Belum ada riwayat perubahan TPA pada {selectedWaveLabel} di tahun ajaran ini.
                       </td>
                     </tr>
                   ) : (
-                    workspace.history.map((h) => (
+                    filteredHistory.map((h) => (
                       <tr key={h.id}>
                         <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-slate-500">
                           {new Date(h.createdAt).toLocaleString('id-ID')}
@@ -2363,7 +2800,7 @@ function syncAllSheetRowsToSpmb() {
             <div className="lg:col-span-7 rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-[#0F1E3A]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-bold text-[#102A56] dark:text-white">
-                  1. Pilih Peserta Pengumuman
+                  1. Pilih Peserta Pengumuman ({selectedWaveLabel})
                 </h3>
                 <span className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-bold text-[#102A56] dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
                   Peserta dipilih: {selectedApplicantIds.length} orang
@@ -2497,7 +2934,8 @@ function syncAllSheetRowsToSpmb() {
                               {p.fullName}
                             </p>
                             <p className="truncate font-mono text-[11px] text-slate-500">
-                              {p.registrationNumber} · {p.originSchoolName}
+                              {p.registrationNumber} · {p.originSchoolName} ·{' '}
+                              {formatRegistrationWaveLabel(p.registrationWave)}
                             </p>
                           </div>
                         </div>
@@ -2976,14 +3414,28 @@ function syncAllSheetRowsToSpmb() {
             </button>
           </div>
 
-          {workspace.announcements.length === 0 ? (
+          {filteredAnnouncements.length === 0 ? (
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-12 text-center text-sm text-slate-400 dark:border-slate-800 dark:bg-[#0F1E3A]">
-              Belum ada pengumuman TPA yang diterbitkan. Gunakan tab{' '}
-              <strong>Pengumuman Hasil TPA</strong> untuk menerbitkan surat pengumuman resmi.
+              <p>
+                Belum ada pengumuman TPA yang diterbitkan untuk{' '}
+                <strong>{selectedWaveLabel}</strong>. Gunakan tab{' '}
+                <strong>Pengumuman Hasil TPA</strong> untuk menerbitkan surat pengumuman resmi.
+              </p>
+              {selectedWave !== 'all' && workspace.announcements.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedWave('all')}
+                  className="mt-3 inline-flex items-center rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#102A56] hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300"
+                >
+                  Lihat Semua Pengumuman ({workspace.announcements.length})
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4">
-              {workspace.announcements.map((ann) => (
+              {filteredAnnouncements.map((ann) => {
+                const annWaveInfo = summarizeAnnouncementWaves(ann);
+                return (
                 <div
                   key={ann.id}
                   className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#0F1E3A]"
@@ -2996,6 +3448,15 @@ function syncAllSheetRowsToSpmb() {
                         </span>
                         <span className="rounded-lg bg-[#102A56] px-2.5 py-1 text-[11px] font-bold text-white dark:bg-blue-600">
                           {formatTpaDocumentTypeLabel(ann.documentType)}
+                        </span>
+                        <span
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${waveBadgeClasses(
+                            annWaveInfo.keys.size === 1
+                              ? Array.from(annWaveInfo.keys)[0]
+                              : null,
+                          )}`}
+                        >
+                          {annWaveInfo.label}
                         </span>
                         <span className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200">
                           {formatTpaAnnouncementTypeLabel(ann.announcementType)}
@@ -3062,7 +3523,8 @@ function syncAllSheetRowsToSpmb() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -3611,36 +4073,6 @@ function syncAllSheetRowsToSpmb() {
         onClose={() => setWorkspaceDocsOpen(false)}
         defaultTemplateType="BERITA_ACARA_TPA"
         academicYearId={workspace?.selectedYear?.id ?? selectedYearId}
-        onToast={onToast}
-      />
-
-      <GmailComposeModal
-        open={workspaceGmailOpen}
-        onClose={() => setWorkspaceGmailOpen(false)}
-        defaultCategory="HASIL_SELEKSI"
-        academicYearId={workspace?.selectedYear?.id ?? selectedYearId}
-        applicantsList={participants.map((p) => ({
-          id: p.applicantId,
-          academicYearId: workspace?.selectedYear?.id ?? selectedYearId ?? 0,
-          academicYearCode: workspace?.selectedYear?.code ?? null,
-          registrationNumber: p.registrationNumber,
-          registrationDate: '',
-          registrationMode: '',
-          fullName: p.fullName,
-          gender: p.gender || '',
-          nisn: p.nisn || '',
-          originSchoolName: p.originSchoolName,
-          district: '',
-          whatsappNumber: '',
-          registrationPath: p.registrationPath || '',
-          currentStatus: p.currentStatus || '',
-          fileReturnStatus: '',
-          interviewStatus: p.interviewStatus || '',
-          initialPaymentStatus: '-',
-          initialPaymentAmount: 0,
-          isDuplicateNisn: false,
-          documentCount: 0,
-        }))}
         onToast={onToast}
       />
     </div>

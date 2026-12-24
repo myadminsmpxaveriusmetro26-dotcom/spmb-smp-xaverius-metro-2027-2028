@@ -1,7 +1,26 @@
 import crypto from 'crypto';
 import type { UserPermissions } from '../db/schema.ts';
 
-export type UserRole = 'ADMINISTRATOR' | 'OPERATOR' | 'KEPALA_SEKOLAH' | 'PANITIA';
+export type UserRole =
+  | 'ADMINISTRATOR'
+  | 'OPERATOR'
+  | 'KEPALA_SEKOLAH'
+  | 'BENDAHARA'
+  | 'WAWANCARA'
+  | 'PROMOSI';
+
+export type StoredUserRole = UserRole | 'PANITIA';
+
+export const SELECTABLE_USER_ROLES: ReadonlyArray<{ id: UserRole; label: string }> = [
+  { id: 'ADMINISTRATOR', label: 'Administrator' },
+  { id: 'OPERATOR', label: 'Operator' },
+  { id: 'KEPALA_SEKOLAH', label: 'Kepala Sekolah' },
+  { id: 'BENDAHARA', label: 'Bendahara' },
+  { id: 'WAWANCARA', label: 'Wawancara' },
+  { id: 'PROMOSI', label: 'Promosi' },
+];
+
+export const VALID_USER_ROLES: readonly UserRole[] = SELECTABLE_USER_ROLES.map((r) => r.id);
 
 const IN_MEMORY_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -102,6 +121,7 @@ export function getDefaultPermissions(role: string): UserPermissions {
         canManageUsers: true,
         canManageSettings: true,
         canBackupRestore: true,
+        canManageStamp: true,
       };
     case 'OPERATOR':
       return {
@@ -115,6 +135,7 @@ export function getDefaultPermissions(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: true,
       };
     case 'KEPALA_SEKOLAH':
       return {
@@ -128,6 +149,49 @@ export function getDefaultPermissions(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: false,
+      };
+    case 'BENDAHARA':
+      return {
+        canCreateApplicant: false,
+        canEditApplicant: false,
+        canDeleteApplicant: false,
+        canVerifyApplicant: true,
+        canViewReports: true,
+        canExportReports: true,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: true,
+      };
+    case 'WAWANCARA':
+      return {
+        canCreateApplicant: false,
+        canEditApplicant: true,
+        canDeleteApplicant: false,
+        canVerifyApplicant: true,
+        canViewReports: true,
+        canExportReports: false,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: false,
+      };
+    case 'PROMOSI':
+      return {
+        canCreateApplicant: true,
+        canEditApplicant: false,
+        canDeleteApplicant: false,
+        canVerifyApplicant: false,
+        canViewReports: true,
+        canExportReports: false,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: false,
       };
     case 'PANITIA':
     default:
@@ -142,19 +206,23 @@ export function getDefaultPermissions(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: false,
       };
   }
 }
 
 export function resolveEffectivePermissions(
   role: string,
-  overrides?: UserPermissions | null,
+  overrides?: Partial<UserPermissions> | null,
 ): UserPermissions {
   const defaults = getDefaultPermissions(role);
   if (role === 'ADMINISTRATOR') return defaults;
   if (!overrides) return defaults;
+  const definedOverrides = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined),
+  ) as Partial<UserPermissions>;
   return {
     ...defaults,
-    ...overrides,
+    ...definedOverrides,
   };
 }

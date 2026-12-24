@@ -1,10 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  CloudUpload,
   Download,
+  Eye,
   FileText,
+  FolderCheck,
+  Loader2,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Shirt,
   X,
 } from 'lucide-react';
@@ -24,15 +30,26 @@ import {
   type UniformKey,
 } from '../lib/finance.ts';
 import {
+  PAYMENT_DRIVE_DOC_KIND_LABELS,
+  type ApplicantDriveStatusResponse,
+  type PaymentDriveDocKind,
+} from '../lib/googleWorkspaceTypes.ts';
+import {
   downloadApplicantPaymentPdf,
   downloadApplicantUniformPdf,
   downloadPaymentReceiptPdf,
+  generatePaymentPdfAssetForDrive,
 } from '../lib/paymentPdf.ts';
 import {
   buildApplicantPaymentPrintHtml,
   buildApplicantUniformPrintHtml,
   buildPaymentReceiptPrintHtml,
 } from '../lib/printDocument.ts';
+import {
+  downloadPrivateDriveFile,
+  fetchApplicantDriveStatus,
+  uploadPaymentPdfToDrive,
+} from '../lib/workspaceClient.ts';
 import { PrintPreviewModal } from './PrintPreviewModal.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { SchoolLogo } from './SchoolLogo.tsx';
@@ -122,8 +139,51 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
   const [savingTx, setSavingTx] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
+  // Google Drive PEMBAYARAN archival states
+  const [driveStatus, setDriveStatus] = useState<ApplicantDriveStatusResponse | null>(null);
+  const [loadingDriveStatus, setLoadingDriveStatus] = useState(false);
+  const [archiveConfirmKind, setArchiveConfirmKind] = useState<Exclude<
+    PaymentDriveDocKind,
+    'BUKTI_BAYAR_AWAL'
+  > | null>(null);
+  const [archivingDrive, setArchivingDrive] = useState(false);
+  const [downloadingArchiveId, setDownloadingArchiveId] = useState<string | null>(null);
+  const [drivePdfPreview, setDrivePdfPreview] = useState<{
+    blobUrl: string;
+    fileName: string;
+    mimeType: string;
+  } | null>(null);
+
+  const canArchivePaymentPdf = Boolean(
+    user.role === 'ADMINISTRATOR' ||
+      user.permissions.canVerifyApplicant ||
+      user.permissions.canExportReports ||
+      user.permissions.canManageStamp ||
+      user.permissions.canManageSettings,
+  );
+  const canDownloadDriveArchive = Boolean(
+    canArchivePaymentPdf ||
+      user.permissions.canEditApplicant ||
+      user.permissions.canViewReports,
+  );
+
+  const loadDriveStatus = useCallback(async (targetApplicantId: number) => {
+    setLoadingDriveStatus(true);
+    try {
+      const status = await fetchApplicantDriveStatus(targetApplicantId);
+      setDriveStatus(status);
+    } catch {
+      // Non-blocking fallback when Drive is not connected yet
+    } finally {
+      setLoadingDriveStatus(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (!applicant) return;
+    if (!applicant) {
+      setDriveStatus(null);
+      return;
+    }
     const rec = applicant.paymentRecord;
     setSppMonthly(String(rec?.sppMonthly ?? 0));
     setSppMonths(String(rec?.sppMonths ?? 1));
@@ -168,7 +228,9 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
         : settings?.treasurerName?.trim() || 'Bendahara Sekolah',
     );
     setBillingNotes(rec?.notes || '');
-  }, [applicant, feeConfig, settings?.treasurerName]);
+
+    void loadDriveStatus(applicant.id);
+  }, [applicant, feeConfig, settings?.treasurerName, loadDriveStatus]);
 
   const liveFinance = useMemo(() => {
     if (!applicant) return null;
@@ -318,7 +380,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
     onToast(
       'info',
       'Tarif Standar Diterapkan',
-      'Nilai Biaya Lainnya & harga satuan seragam disesuaikan ke kebijakan sekolah terbaru. Klik Simpan untuk menyimpan.',
+      'Nilai Dana Siswa, Uang Komputer & harga satuan seragam disesuaikan ke kebijakan sekolah terbaru. Klik Simpan untuk menyimpan.',
     );
   };
 
@@ -462,6 +524,78 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
     }
   };
 
+  const requestArchivePaymentPdf = (
+    docKind: Exclude<PaymentDriveDocKind, 'BUKTI_BAYAR_AWAL'>,
+  ) => {
+    if (hasUnsavedBillingChanges) {
+      onToast(
+        'warning',
+        'Simpan Perubahan Terlebih Dahulu',
+        'Klik "Simpan Rincian Biaya & Seragam" sebelum mengarsipkan PDF resmi ke Google Drive agar nominal akurat.',
+      );
+      return;
+    }
+    setArchiveConfirmKind(docKind);
+  };
+
+  const handleConfirmArchivePaymentPdf = async () => {
+    if (!archiveConfirmKind) return;
+    setArchivingDrive(true);
+    try {
+      const generated = await generatePaymentPdfAssetForDrive(
+        { ...applicant, finance: liveFinance },
+        settings,
+        archiveConfirmKind,
+      );
+      const res = await uploadPaymentPdfToDrive({
+        applicantId: applicant.id,
+        docKind: archiveConfirmKind,
+        base64Data: generated.base64Data,
+        documentDate: generated.documentDate,
+        billingSnapshotSummary: generated.billingSnapshotSummary,
+      });
+      setArchiveConfirmKind(null);
+      await loadDriveStatus(applicant.id);
+      onToast(
+        res.skippedDuplicate ? 'info' : 'success',
+        res.skippedDuplicate
+          ? 'PDF Identik Sudah Tersimpan'
+          : 'PDF Pembayaran Tersimpan di Drive',
+        res.message,
+      );
+    } catch (err) {
+      onToast(
+        'error',
+        'Gagal Mengarsipkan PDF ke Google Drive',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setArchivingDrive(false);
+    }
+  };
+
+  const handleDownloadPaymentArchive = async (
+    driveFileId: string,
+    fileName: string,
+    mode: 'download' | 'preview',
+  ) => {
+    setDownloadingArchiveId(driveFileId);
+    try {
+      const result = await downloadPrivateDriveFile(driveFileId, fileName, { mode });
+      if (mode === 'preview' && result) {
+        setDrivePdfPreview(result);
+      }
+    } catch (err) {
+      onToast(
+        'error',
+        'Gagal Mengakses File di Google Drive',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setDownloadingArchiveId(null);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#102A56]/60 p-2 sm:p-4 backdrop-blur-xs">
       <div className="flex max-h-[95vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
@@ -496,11 +630,23 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() =>
+                downloadApplicantPaymentPdf({ ...applicant, finance: liveFinance }, settings, {
+                  scope: 'EDUCATION_ONLY',
+                })
+              }
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>PDF Biaya Didik</span>
+            </button>
+            <button
+              type="button"
               onClick={() => downloadApplicantPaymentPdf({ ...applicant, finance: liveFinance }, settings)}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>PDF Rincian</span>
+              <span>PDF Gabungan</span>
             </button>
             <button
               type="button"
@@ -508,7 +654,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 whitespace-nowrap shrink-0"
             >
               <FileText className="h-3.5 w-3.5" />
-              <span>Cetak Kuitansi PDF</span>
+              <span>Kuitansi PDF</span>
             </button>
             <button
               type="button"
@@ -541,7 +687,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
                 {formatRupiah(liveFinance.totalBill)}
               </p>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                Didik + Lainnya + Seragam
+                Didik + Dana Siswa + Seragam
               </p>
             </div>
 
@@ -582,15 +728,15 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
             </div>
           </div>
 
-          {/* A. Rincian Biaya Pendidikan (SPP & UPP Manual) */}
+          {/* A. Rincian Biaya Pendidikan (SPP, Komputer & UPP) */}
           <section className="rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-4 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
               <div>
                 <h4 className="text-sm font-bold text-[#102A56] dark:text-white">
-                  A. Rincian Biaya Pendidikan (SPP & UPP)
+                  A. Rincian Biaya Pendidikan (SPP, Komputer &amp; UPP)
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Nominal SPP per bulan, jumlah bulan pembayaran SPP, dan UPP diinput manual oleh administrator & dapat diedit kapan saja.
+                  Mencakup 1. SPP, 2. Uang Komputer / Praktik Komputer, dan 3. UPP. Nominal dapat dikelola Bendahara sesuai hak akses.
                 </p>
               </div>
               <span className="font-mono text-xs font-bold text-[#2563EB] dark:text-[#60A5FA]">
@@ -598,7 +744,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div>
                 <label className="block text-xs font-semibold mb-1">
                   1. Uang Sekolah (SPP) / Bulan (Rp)
@@ -640,7 +786,22 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold mb-1">
-                  2. Uang Penyelenggara Pendidikan (UPP) (Rp)
+                  2. Uang Komputer / Praktik Komputer (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  disabled={!canEdit}
+                  value={praktikKomputer}
+                  onChange={(e) => setPraktikKomputer(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50 px-3 py-2 text-sm font-mono font-semibold text-[#102A56] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  3. Uang Penyelenggara Pendidikan (UPP) (Rp)
                 </label>
                 <input
                   type="number"
@@ -655,15 +816,15 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
             </div>
           </section>
 
-          {/* B. Rincian Biaya Lainnya */}
+          {/* B. Dana Siswa */}
           <section className="rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-4 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
               <div>
                 <h4 className="text-sm font-bold text-[#102A56] dark:text-white">
-                  B. Rincian Biaya Lainnya
+                  B. Dana Siswa
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Menggunakan tarif standar sekolah (dapat disesuaikan bila ada kebijakan khusus).
+                  Komponen Dana Siswa menggunakan tarif standar sekolah (dapat disesuaikan oleh Bendahara).
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -685,19 +846,15 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div>
-                <label className="block text-xs font-semibold mb-1">1. Uang Praktik Komputer</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  disabled={!canEdit}
-                  value={praktikKomputer}
-                  onChange={(e) => setPraktikKomputer(e.target.value)}
-                  className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50 px-3 py-2 text-xs font-mono font-semibold dark:border-slate-700 dark:bg-slate-800"
-                />
+                <label className="block text-xs font-semibold mb-1">
+                  1. Total Uang Kegiatan / Tahun
+                </label>
+                <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2 text-xs font-mono font-bold text-[#102A56] dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+                  {formatRupiah(liveFinance.uangKegiatanTotal)}
+                </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">3. Tes Psikologi</label>
+                <label className="block text-xs font-semibold mb-1">2. Tes Psikologi</label>
                 <input
                   type="number"
                   min={0}
@@ -709,7 +866,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">4. Buku HK3P Kelas 7</label>
+                <label className="block text-xs font-semibold mb-1">3. Buku HK3P Kelas 7</label>
                 <input
                   type="number"
                   min={0}
@@ -722,7 +879,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">
-                  5. Foto + Kartu Identitas + Asuransi
+                  4. Foto + Kartu Identitas + Asuransi
                 </label>
                 <input
                   type="number"
@@ -735,7 +892,7 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">6. Sampul Rapor</label>
+                <label className="block text-xs font-semibold mb-1">5. Sampul Rapor</label>
                 <input
                   type="number"
                   min={0}
@@ -745,14 +902,6 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
                   onChange={(e) => setSampulRapor(e.target.value)}
                   className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50 px-3 py-2 text-xs font-mono font-semibold dark:border-slate-700 dark:bg-slate-800"
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1">
-                  2. Total Uang Kegiatan / Tahun
-                </label>
-                <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2 text-xs font-mono font-bold text-[#102A56] dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
-                  {formatRupiah(liveFinance.uangKegiatanTotal)}
-                </div>
               </div>
             </div>
 
@@ -1146,6 +1295,147 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
             </div>
           </section>
 
+          {/* Google Drive PEMBAYARAN PDF Archive & Versioning */}
+          <section className="no-print rounded-2xl border border-[#BFDBFE] bg-[#F8FAFC] p-4 sm:p-5 space-y-4 dark:border-blue-900/60 dark:bg-slate-900/70">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div className="flex items-start gap-2.5">
+                <FolderCheck className="mt-0.5 h-4 w-4 text-[#2563EB] shrink-0" />
+                <div>
+                  <h4 className="text-sm font-bold text-[#102A56] dark:text-white">
+                    Arsip Dokumen PDF Resmi di Google Drive (Folder PEMBAYARAN)
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Simpan PDF resmi rincian biaya & seragam secara privat (tanpa tautan publik). Pembaruan biaya menyimpan versi baru tanpa menghapus arsip lama.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loadingDriveStatus}
+                onClick={() => loadDriveStatus(applicant.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingDriveStatus ? 'animate-spin' : ''}`} />
+                <span>Segarkan Arsip</span>
+              </button>
+            </div>
+
+            {hasUnsavedBillingChanges && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Terdapat perubahan rincian biaya/seragam yang belum disimpan. Simpan perubahan terlebih dahulu sebelum mengarsipkan PDF ke Google Drive.
+                </span>
+              </div>
+            )}
+
+            {canArchivePaymentPdf && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <button
+                  type="button"
+                  disabled={archivingDrive}
+                  onClick={() => requestArchivePaymentPdf('RINCIAN_BIAYA_PENDIDIKAN')}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3 py-2.5 text-xs font-bold text-[#102A56] hover:bg-[#EFF6FF] disabled:opacity-60 dark:border-blue-900 dark:bg-slate-800 dark:text-blue-200"
+                >
+                  <CloudUpload className="h-4 w-4 text-[#2563EB] shrink-0" />
+                  <span>Arsip PDF Biaya Pendidikan (A+B)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={archivingDrive}
+                  onClick={() => requestArchivePaymentPdf('RINCIAN_BIAYA_SERAGAM')}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3 py-2.5 text-xs font-bold text-[#102A56] hover:bg-[#EFF6FF] disabled:opacity-60 dark:border-blue-900 dark:bg-slate-800 dark:text-blue-200"
+                >
+                  <CloudUpload className="h-4 w-4 text-[#2563EB] shrink-0" />
+                  <span>Arsip PDF Biaya Seragam (C)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={archivingDrive}
+                  onClick={() => requestArchivePaymentPdf('GABUNGAN_BIAYA_DAN_SERAGAM')}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-3 py-2.5 text-xs font-bold text-white hover:opacity-95 disabled:opacity-60"
+                >
+                  <CloudUpload className="h-4 w-4 text-[#DBEAFE] shrink-0" />
+                  <span>Arsip PDF Gabungan (A+B+C)</span>
+                </button>
+              </div>
+            )}
+
+            {driveStatus?.paymentArchives && driveStatus.paymentArchives.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold text-[#102A56] dark:text-blue-200">
+                  Riwayat Arsip Tersimpan di Folder PEMBAYARAN ({driveStatus.paymentArchives.length})
+                </p>
+                <div className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white dark:divide-slate-800 dark:border-slate-700 dark:bg-slate-900">
+                  {driveStatus.paymentArchives.map((arch) => (
+                    <div
+                      key={arch.id}
+                      className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-[#102A56] dark:text-slate-100">
+                            {PAYMENT_DRIVE_DOC_KIND_LABELS[arch.docKind] || arch.docKind}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            v{arch.versionNumber}
+                          </span>
+                          {arch.isLatest && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              Versi Terbaru
+                            </span>
+                          )}
+                        </div>
+                        <p className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {arch.fileName}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          Tgl dokumen: {arch.documentDate} · {Math.max(1, Math.round(arch.fileSize / 1024))} KB · Disimpan oleh{' '}
+                          {arch.uploadedByName || 'Petugas'} ({new Date(arch.createdAt).toLocaleString('id-ID')})
+                        </p>
+                      </div>
+
+                      {canDownloadDriveArchive && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={downloadingArchiveId === arch.driveFileId}
+                            onClick={() =>
+                              handleDownloadPaymentArchive(arch.driveFileId, arch.fileName, 'preview')
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#102A56] hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            {downloadingArchiveId === arch.driveFileId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Eye className="h-3 w-3 text-[#2563EB]" />
+                            )}
+                            <span>Buka</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={downloadingArchiveId === arch.driveFileId}
+                            onClick={() =>
+                              handleDownloadPaymentArchive(arch.driveFileId, arch.fileName, 'download')
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-[11px] font-semibold text-[#102A56] hover:bg-[#DBEAFE] disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200"
+                          >
+                            <Download className="h-3 w-3 text-[#2563EB]" />
+                            <span>Unduh Drive</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Belum ada PDF pembayaran yang diarsipkan ke folder Google Drive PEMBAYARAN untuk pendaftar ini.
+              </p>
+            )}
+          </section>
+
           {/* D. Catatan Transaksi Pembayaran / Cicilan (17 Komponen & Multi Alokasi) */}
           <TransactionAllocationForm
             lineItems={liveFinance.lineItems}
@@ -1217,6 +1507,68 @@ export const ApplicantPaymentModal: React.FC<ApplicantPaymentModalProps> = ({
         }}
         onCancel={() => setConfirmDiscardOpen(false)}
       />
+
+      <ConfirmDialog
+        open={archiveConfirmKind !== null}
+        title="Simpan PDF Resmi ke Google Drive (Folder PEMBAYARAN)?"
+        message={
+          archiveConfirmKind
+            ? `Dokumen "${PAYMENT_DRIVE_DOC_KIND_LABELS[archiveConfirmKind]}" milik ${applicant.fullName} (${applicant.registrationNumber}) akan dibuat sebagai PDF resmi dan diunggah secara privat ke folder PEMBAYARAN di Google Drive sekolah. Jika rincian berubah dari arsip sebelumnya, sistem akan menyimpan versi baru tanpa menghapus arsip versi lama.`
+            : ''
+        }
+        confirmLabel="Ya, Simpan PDF ke Drive"
+        danger={false}
+        loading={archivingDrive}
+        onConfirm={handleConfirmArchivePaymentPdf}
+        onCancel={() => {
+          if (!archivingDrive) setArchiveConfirmKind(null);
+        }}
+      />
+
+      {drivePdfPreview && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#102A56]/75 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F4F7FC] px-5 py-3.5 dark:border-slate-800 dark:bg-slate-950">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#102A56] dark:text-white">
+                  Pratinjau Arsip PDF Google Drive (Privat)
+                </p>
+                <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {drivePdfPreview.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={drivePdfPreview.blobUrl}
+                  download={drivePdfPreview.fileName}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Unduh PDF</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(drivePdfPreview.blobUrl);
+                    setDrivePdfPreview(null);
+                  }}
+                  className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800"
+                  aria-label="Tutup pratinjau PDF Drive"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 p-4 dark:bg-slate-950/60">
+              <iframe
+                src={drivePdfPreview.blobUrl}
+                title={drivePdfPreview.fileName}
+                className="h-[74vh] w-full rounded-lg border border-[#E2E8F0] bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

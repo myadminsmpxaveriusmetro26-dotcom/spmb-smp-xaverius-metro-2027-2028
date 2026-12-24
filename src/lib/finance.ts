@@ -66,43 +66,43 @@ export interface PaymentComponentCatalogItem {
   no: number;
   section: 'A' | 'B' | 'C';
   sectionLabel: string;
-  category: 'SPP' | 'UPP' | 'OTHER_FEES' | 'UNIFORM';
+  category: 'SPP' | 'KOMPUTER' | 'UPP' | 'OTHER_FEES' | 'UNIFORM';
   name: string;
   uniformKey?: UniformKey;
 }
 
 export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
-  // A. BIAYA PENDIDIKAN
+  // A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)
   {
     key: 'SPP',
     no: 1,
     section: 'A',
-    sectionLabel: 'A. BIAYA PENDIDIKAN',
+    sectionLabel: 'A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)',
     category: 'SPP',
     name: 'Uang Sekolah (SPP)',
   },
   {
-    key: 'UPP',
+    key: 'PRAKTIK_KOMPUTER',
     no: 2,
     section: 'A',
-    sectionLabel: 'A. BIAYA PENDIDIKAN',
+    sectionLabel: 'A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)',
+    category: 'KOMPUTER',
+    name: 'Uang Komputer / Praktik Komputer',
+  },
+  {
+    key: 'UPP',
+    no: 3,
+    section: 'A',
+    sectionLabel: 'A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)',
     category: 'UPP',
     name: 'Uang Penyelenggara Pendidikan (UPP)',
   },
-  // B. BIAYA LAINNYA
-  {
-    key: 'PRAKTIK_KOMPUTER',
-    no: 3,
-    section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
-    category: 'OTHER_FEES',
-    name: 'Uang Praktik Komputer',
-  },
+  // B. DANA SISWA
   {
     key: 'UANG_KEGIATAN',
     no: 4,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Kegiatan Tahunan',
   },
@@ -110,7 +110,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'UANG_OSIS',
     no: 5,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'OSIS',
   },
@@ -118,7 +118,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'UANG_PRAMUKA',
     no: 6,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Pramuka',
   },
@@ -126,7 +126,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'UANG_PERPUSTAKAAN',
     no: 7,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Perpustakaan',
   },
@@ -134,7 +134,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'TES_PSIKOLOGI',
     no: 8,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Tes Psikologi',
   },
@@ -142,7 +142,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'BUKU_HK3P',
     no: 9,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Buku HK3P Kelas 7',
   },
@@ -150,7 +150,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'FOTO_KARTU_ASURANSI',
     no: 10,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Foto + Kartu Identitas + Asuransi',
   },
@@ -158,7 +158,7 @@ export const PAYMENT_COMPONENT_CATALOG: PaymentComponentCatalogItem[] = [
     key: 'SAMPUL_RAPOR',
     no: 11,
     section: 'B',
-    sectionLabel: 'B. BIAYA LAINNYA',
+    sectionLabel: 'B. DANA SISWA',
     category: 'OTHER_FEES',
     name: 'Sampul Rapor',
   },
@@ -236,7 +236,7 @@ export function getComponentDisplayName(key: string): string {
     case 'MULTI':
       return 'Multi Alokasi Komponen';
     case 'OTHER_FEES':
-      return 'Biaya Lainnya (Berurutan)';
+      return 'Dana Siswa (Berurutan)';
     case 'UNIFORM':
       return 'Pembelian Seragam (Berurutan)';
     default:
@@ -469,7 +469,7 @@ export interface FinanceLineItem {
   no: number;
   componentKey: PaymentComponentKey;
   section: 'A' | 'B' | 'C';
-  category: 'SPP' | 'UPP' | 'OTHER_FEES' | 'UNIFORM';
+  category: 'SPP' | 'KOMPUTER' | 'UPP' | 'OTHER_FEES' | 'UNIFORM';
   name: string;
   detail: string;
   totalBill: number;
@@ -602,9 +602,8 @@ export function computeApplicantFinance(
     feeConfig.sampulRapor,
   );
 
-  const educationTotal = sppTotal + uppAmount;
+  const educationTotal = sppTotal + praktikKomputer + uppAmount;
   const otherFeesTotal =
-    praktikKomputer +
     uangKegiatanTotal +
     tesPsikologi +
     bukuHk3p +
@@ -706,8 +705,8 @@ export function computeApplicantFinance(
 
   const lineItems: FinanceLineItem[] = [
     makeLineItem('SPP', `${fmtRp(sppMonthly)} × ${sppMonths} bulan`, sppTotal),
-    makeLineItem('UPP', 'Tarif sesuai ketetapan', uppAmount),
     makeLineItem('PRAKTIK_KOMPUTER', 'Tarif standar', praktikKomputer),
+    makeLineItem('UPP', 'Tarif sesuai ketetapan', uppAmount),
     makeLineItem('UANG_KEGIATAN', 'Kegiatan tahunan siswa', uangKegiatan),
     makeLineItem('UANG_OSIS', 'Iuran OSIS tahunan', uangOsis),
     makeLineItem('UANG_PRAMUKA', 'Kegiatan kepramukaan', uangPramuka),

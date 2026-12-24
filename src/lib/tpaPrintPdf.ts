@@ -4,9 +4,15 @@ import * as XLSX from 'xlsx';
 import type { SchoolSettingsData } from './api.ts';
 import { loadLogoDataUrlForPdf, OFFICIAL_LOGO_URL } from './logoAsset.ts';
 import {
+  computeStampHtmlStyle,
+  computeStampPdfPlacement,
   getJsPdfImageFormat,
   loadImageDimensions,
+  prepareImageForSharpRender,
   resolveActiveSignatureAssets,
+  resolveEffectivePrincipalStamp,
+  resolveEffectiveSecretaryStamp,
+  resolveEffectiveTreasurerStamp,
 } from './signatureAssets.ts';
 import {
   BERITA_ACARA_ATTENDEES_INTRO,
@@ -28,6 +34,7 @@ import {
   type TpaParticipantRow,
   type TpaSummaryStats,
 } from './tpa.ts';
+import { formatRegistrationWaveLabel } from './constants.ts';
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -399,9 +406,10 @@ function buildTpaDocumentShell(
       margin: 4px 0;
     }
     .sig-img {
-      max-height: 58px;
-      max-width: 145px;
+      max-height: 62px;
+      max-width: 175px;
       object-fit: contain;
+      mix-blend-mode: multiply;
       position: relative;
       z-index: 2;
     }
@@ -409,10 +417,11 @@ function buildTpaDocumentShell(
       position: absolute;
       left: -12px;
       top: -4px;
-      width: 72px;
-      height: 72px;
+      width: 84px;
+      height: 84px;
+      aspect-ratio: 1 / 1;
       object-fit: contain;
-      opacity: 0.88;
+      opacity: 0.96;
       mix-blend-mode: multiply;
       pointer-events: none;
       z-index: 1;
@@ -526,9 +535,10 @@ function buildTpaDocumentShell(
       margin: 4px 0;
     }
     .ba-sig-img {
-      max-height: 60px;
-      max-width: 150px;
+      max-height: 62px;
+      max-width: 175px;
       object-fit: contain;
+      mix-blend-mode: multiply;
       position: relative;
       z-index: 2;
     }
@@ -536,10 +546,11 @@ function buildTpaDocumentShell(
       position: absolute;
       left: 8%;
       top: -6px;
-      width: 78px;
-      height: 78px;
+      width: 84px;
+      height: 84px;
+      aspect-ratio: 1 / 1;
       object-fit: contain;
-      opacity: 0.88;
+      opacity: 0.96;
       mix-blend-mode: multiply;
       pointer-events: none;
       z-index: 1;
@@ -566,20 +577,28 @@ function buildPrincipalSignatureBlockHtml(
   settings: SchoolSettingsData | null,
 ): string {
   const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
+  const principalStampSrc = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+  const s = principalStampSrc ? computeStampHtmlStyle(activeSig.officialStampConfig) : null;
+  const spaceHeightPx = s ? s.spaceHeightPx : 72;
+  const stampStyleAttr = s
+    ? ` style="left:${s.leftPx}px;top:${s.topPx}px;width:${s.sizePx}px;height:${s.sizePx}px;opacity:${s.opacity};"`
+    : '';
+  const sigStyleAttr =
+    s && s.sigOffsetLeftPx > 0 ? ` style="margin-left:${s.sigOffsetLeftPx}px;"` : '';
   return `
     <div class="sig-right-wrapper">
       <div class="sig-right-box">
         <p>Metro, ${escapeHtml(formattedDate)}</p>
         <p class="sig-role">Kepala ${escapeHtml(schoolName)}</p>
-        <div class="sig-space">
+        <div class="sig-space" style="height:${spaceHeightPx}px;">
           ${
-            activeSig.officialStampData
-              ? `<img src="${escapeHtml(activeSig.officialStampData)}" alt="Stempel ${escapeHtml(schoolName)}" class="sig-stamp-img" />`
+            principalStampSrc
+              ? `<img src="${escapeHtml(principalStampSrc)}" alt="Stempel ${escapeHtml(schoolName)}" class="sig-stamp-img"${stampStyleAttr} />`
               : ''
           }
           ${
             activeSig.principalSignatureData
-              ? `<img src="${escapeHtml(activeSig.principalSignatureData)}" alt="Tanda tangan Kepala Sekolah" class="sig-img" />`
+              ? `<img src="${escapeHtml(activeSig.principalSignatureData)}" alt="Tanda tangan Kepala Sekolah" class="sig-img"${sigStyleAttr} />`
               : ''
           }
         </div>
@@ -596,16 +615,18 @@ export function buildTpaRecapPrintHtml(
   passingScore: number,
   yearCode: string,
   settings: SchoolSettingsData | null,
+  waveLabel?: string,
 ): string {
   const principal = resolvePrincipal(settings);
   const schoolName = settings?.schoolName || 'SMP Xaverius Metro';
+  const normalizedWaveLabel = waveLabel?.trim() || 'Semua Gelombang';
   const rowsHtml = items
     .map(
       (item, idx) => `
       <tr>
         <td class="center mono">${idx + 1}</td>
         <td class="mono">${escapeHtml(item.registrationNumber)}</td>
-        <td><strong>${escapeHtml(item.fullName)}</strong><br/><span style="font-size:9px;color:#64748B;">${escapeHtml(item.originSchoolName)}</span></td>
+        <td><strong>${escapeHtml(item.fullName)}</strong><br/><span style="font-size:9px;color:#64748B;">${escapeHtml(item.originSchoolName)} · ${escapeHtml(formatRegistrationWaveLabel(item.registrationWave))}</span></td>
         <td class="center mono"><strong>${item.score !== null ? escapeHtml(item.score) : 'Belum Diinput'}</strong></td>
         <td class="center mono">${escapeHtml(passingScore)}</td>
         <td class="center"><span class="${badgeClassForTpaStatus(item.resultStatus)}">${escapeHtml(formatTpaResultLabel(item.resultStatus))}</span></td>
@@ -618,8 +639,8 @@ export function buildTpaRecapPrintHtml(
     <div class="official-title-block">
       <h1>REKAPITULASI HASIL TES POTENSI AKADEMIK (TPA)</h1>
       <h2>SPMB ${escapeHtml(schoolName.toUpperCase())}</h2>
-      <p class="year-line">TAHUN AJARAN ${escapeHtml(yearCode)}</p>
-      <p class="nomor-line">Batas Nilai Kelulusan: ${escapeHtml(passingScore)} · Tanggal Cetak: ${escapeHtml(formatIndonesianDate())}</p>
+      <p class="year-line">TAHUN AJARAN ${escapeHtml(yearCode)} · ${escapeHtml(normalizedWaveLabel.toUpperCase())}</p>
+      <p class="nomor-line">Gelombang: ${escapeHtml(normalizedWaveLabel)} · Batas Nilai Kelulusan: ${escapeHtml(passingScore)} · Tanggal Cetak: ${escapeHtml(formatIndonesianDate())}</p>
     </div>
 
     <div class="kpi-grid">
@@ -662,7 +683,9 @@ export async function downloadTpaRecapPdf(
   passingScore: number,
   yearCode: string,
   settings: SchoolSettingsData | null,
+  waveLabel?: string,
 ) {
+  const normalizedWaveLabel = waveLabel?.trim() || 'Semua Gelombang';
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const logoPng = await loadLogoDataUrlForPdf(settings?.logoData);
   const schoolName = settings?.schoolName || 'SMP Xaverius Metro';
@@ -697,7 +720,7 @@ export async function downloadTpaRecapPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(
-    `Total: ${summary.totalApplicants} | Mengikuti: ${summary.attendedCount} | Diterima: ${summary.acceptedCount} | Belum Diterima: ${summary.notAcceptedCount} | Batas Nilai: ${passingScore} | Rata-rata: ${summary.averageScore ?? '-'}`,
+    `Gelombang: ${normalizedWaveLabel} | Total: ${summary.totalApplicants} | Mengikuti: ${summary.attendedCount} | Diterima: ${summary.acceptedCount} | Belum Diterima: ${summary.notAcceptedCount} | Batas Nilai: ${passingScore} | Rata-rata: ${summary.averageScore ?? '-'}`,
     14,
     39.5,
   );
@@ -739,33 +762,54 @@ export async function downloadTpaRecapPdf(
   doc.text(`Metro, ${formatIndonesianDate()}`, 130, y);
   doc.setFont('helvetica', 'bold');
   doc.text(`Kepala ${schoolName}`, 130, y + 5);
-  if (activeSig.officialStampData) {
-    await addProportionalSigImage(doc, activeSig.officialStampData, 134, y + 6, 20, 20);
+  const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+  let recapPrincipalNameY = y + 28;
+  if (principalStampData) {
+    const stampPlacement = computeStampPdfPlacement(
+      activeSig.officialStampConfig,
+      130,
+      y + 6,
+    );
+    recapPrincipalNameY = Math.max(recapPrincipalNameY, stampPlacement.topY + stampPlacement.sizeMm + 2.5);
+    await addProportionalSigImage(
+      doc,
+      principalStampData,
+      stampPlacement.centerX,
+      stampPlacement.topY,
+      stampPlacement.sizeMm,
+      stampPlacement.sizeMm,
+      stampPlacement.opacity,
+      'stamp',
+    );
   }
   if (activeSig.principalSignatureData) {
     await addProportionalSigImage(doc, activeSig.principalSignatureData, 148, y + 8, 36, 16);
   }
-  doc.text(principal.name, 130, y + 28);
+  doc.text(principal.name, 130, recapPrincipalNameY);
   if (principal.nip) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    doc.text(`NIY. ${principal.nip}`, 130, y + 33);
+    doc.text(`NIY. ${principal.nip}`, 130, recapPrincipalNameY + 5);
   }
 
-  doc.save(`Rekap_Nilai_TPA_TA_${yearCode.replaceAll('/', '-')}.pdf`);
+  const waveSlug = normalizedWaveLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  doc.save(`Rekap_Nilai_TPA_TA_${yearCode.replaceAll('/', '-')}_${waveSlug}.pdf`);
 }
 
 export function downloadTpaRecapExcel(
   items: TpaParticipantRow[],
   passingScore: number,
   yearCode: string,
+  waveLabel?: string,
 ) {
+  const normalizedWaveLabel = waveLabel?.trim() || 'Semua Gelombang';
   const rows = items.map((item, idx) => ({
     No: idx + 1,
     'Nomor Pendaftaran': item.registrationNumber,
     'Nama Peserta': item.fullName,
     'Asal Sekolah': item.originSchoolName,
     'Tahun Ajaran': item.academicYearCode,
+    Gelombang: formatRegistrationWaveLabel(item.registrationWave),
     'Status TPA': item.hasAttended ? 'Sudah Mengikuti' : 'Belum Mengikuti',
     'Nilai TPA': item.score !== null ? item.score : 'Belum Diinput',
     'Batas Kelulusan': passingScore,
@@ -776,7 +820,8 @@ export function downloadTpaRecapExcel(
   const worksheet = XLSX.utils.json_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Rekapitulasi TPA');
-  XLSX.writeFile(workbook, `Rekap_Nilai_TPA_TA_${yearCode.replaceAll('/', '-')}.xlsx`);
+  const waveSlug = normalizedWaveLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  XLSX.writeFile(workbook, `Rekap_Nilai_TPA_TA_${yearCode.replaceAll('/', '-')}_${waveSlug}.xlsx`);
 }
 
 function resolveAnnouncementIntroText(
@@ -1069,9 +1114,10 @@ export function buildTpaAnnouncementPrintHtml(
     const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
     const principalSigSrc = activeSig.principalSignatureData;
     const secretarySigSrc = activeSig.secretarySignatureData;
-    const secretaryStampSrc = activeSig.secretaryStampData;
+    const secretaryStampSrc = resolveEffectiveSecretaryStamp(settings?.signatureAssets);
     const treasurerSigSrc = activeSig.treasurerSignatureData;
-    const officialStampSrc = activeSig.officialStampData;
+    const treasurerStampSrc = resolveEffectiveTreasurerStamp(settings?.signatureAssets);
+    const officialStampSrc = resolveEffectivePrincipalStamp(settings?.signatureAssets);
 
     const agendaBlock =
       baMeta.templateType === 'RAPAT_TES_ONLINE'
@@ -1089,14 +1135,18 @@ export function buildTpaAnnouncementPrintHtml(
     const participantSection =
       baMeta.showParticipantTable && rankedItems.length > 0 ? tableHtml : '';
 
+    const baStampStyle = officialStampSrc
+      ? computeStampHtmlStyle(activeSig.officialStampConfig)
+      : null;
+
     const sigColsHtml = `
       <div class="ba-sig-col">
         <p>Mengetahui,</p>
         <p class="sig-role">Kepala ${escapeHtml(schoolName)}</p>
         <div class="ba-sig-space">
           ${
-            officialStampSrc
-              ? `<img src="${escapeHtml(officialStampSrc)}" alt="Stempel ${escapeHtml(schoolName)}" class="ba-stamp-img" />`
+            officialStampSrc && baStampStyle
+              ? `<img src="${escapeHtml(officialStampSrc)}" alt="Stempel ${escapeHtml(schoolName)}" class="ba-stamp-img" style="width:${baStampStyle.sizePx}px;height:${baStampStyle.sizePx}px;opacity:${baStampStyle.opacity};" />`
               : ''
           }
           ${
@@ -1115,6 +1165,11 @@ export function buildTpaAnnouncementPrintHtml(
           <p>&nbsp;</p>
           <p class="sig-role">Bendahara Sekolah</p>
           <div class="ba-sig-space">
+            ${
+              treasurerStampSrc
+                ? `<img src="${escapeHtml(treasurerStampSrc)}" alt="Stempel Bendahara" class="ba-stamp-img"${baStampStyle ? ` style="width:${baStampStyle.sizePx}px;height:${baStampStyle.sizePx}px;opacity:${baStampStyle.opacity};"` : ''} />`
+                : ''
+            }
             ${
               treasurerSigSrc
                 ? `<img src="${escapeHtml(treasurerSigSrc)}" alt="Tanda tangan Bendahara" class="ba-sig-img" />`
@@ -1292,9 +1347,12 @@ async function addProportionalSigImage(
   topY: number,
   maxW: number,
   maxH: number,
+  opacity = 1,
+  mode: 'signature' | 'stamp' = 'signature',
 ) {
   if (!dataUrl) return;
-  const dims = await loadImageDimensions(dataUrl);
+  const renderUrl = (await prepareImageForSharpRender(dataUrl, mode)) || dataUrl;
+  const dims = await loadImageDimensions(renderUrl);
   let drawW = maxW;
   let drawH = maxH;
   if (dims && dims.width > 0 && dims.height > 0) {
@@ -1305,7 +1363,35 @@ async function addProportionalSigImage(
   const drawX = centerX - drawW / 2;
   const drawY = topY + (maxH - drawH) / 2;
   try {
-    doc.addImage(dataUrl, getJsPdfImageFormat(dataUrl), drawX, drawY, drawW, drawH);
+    const docAny = doc as unknown as {
+      GState?: new (opts: { opacity?: number }) => unknown;
+      setGState?: (state: unknown) => void;
+      saveGraphicsState?: () => void;
+      restoreGraphicsState?: () => void;
+    };
+    const applyOpacity =
+      opacity < 0.985 &&
+      typeof docAny.GState === 'function' &&
+      typeof docAny.setGState === 'function' &&
+      typeof docAny.saveGraphicsState === 'function' &&
+      typeof docAny.restoreGraphicsState === 'function';
+    if (applyOpacity) {
+      docAny.saveGraphicsState!();
+      docAny.setGState!(new docAny.GState!({ opacity }));
+    }
+    doc.addImage(
+      renderUrl,
+      getJsPdfImageFormat(renderUrl),
+      drawX,
+      drawY,
+      drawW,
+      drawH,
+      undefined,
+      'NONE',
+    );
+    if (applyOpacity) {
+      docAny.restoreGraphicsState!();
+    }
   } catch {
     // Skip malformed image silently
   }
@@ -1314,6 +1400,7 @@ async function addProportionalSigImage(
 export async function downloadTpaAnnouncementPdf(
   announcement: PrintableAnnouncementData | TpaAnnouncementItem,
   settings: SchoolSettingsData | null,
+  options?: { fileName?: string },
 ) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const logoPng = await loadLogoDataUrlForPdf(settings?.logoData);
@@ -1463,23 +1550,45 @@ export async function downloadTpaAnnouncementPdf(
       doc.text(`Metro, ${formattedDate}`, 128, y);
       doc.setFont('helvetica', 'bold');
       doc.text(`Kepala ${schoolName}`, 128, y + 5.5);
-      if (activeSig.officialStampData) {
-        await addProportionalSigImage(doc, activeSig.officialStampData, 132, y + 6.5, 20, 20);
+      const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+      let indPrincipalNameY = y + 29;
+      if (principalStampData) {
+        const stampPlacement = computeStampPdfPlacement(
+          activeSig.officialStampConfig,
+          128,
+          y + 6.5,
+        );
+        indPrincipalNameY = Math.max(indPrincipalNameY, stampPlacement.topY + stampPlacement.sizeMm + 2.5);
+        await addProportionalSigImage(
+          doc,
+          principalStampData,
+          stampPlacement.centerX,
+          stampPlacement.topY,
+          stampPlacement.sizeMm,
+          stampPlacement.sizeMm,
+          stampPlacement.opacity,
+          'stamp',
+        );
       }
       if (activeSig.principalSignatureData) {
         await addProportionalSigImage(doc, activeSig.principalSignatureData, 146, y + 8.5, 36, 16);
       }
-      doc.text(principal.name, 128, y + 29);
+      doc.text(principal.name, 128, indPrincipalNameY);
       if (principal.nip) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.8);
-        doc.text(`NIY. ${principal.nip}`, 128, y + 34.5);
+        doc.text(`NIY. ${principal.nip}`, 128, indPrincipalNameY + 5.5);
       }
     }
 
     const yearSlug = announcement.academicYearCode.replaceAll('/', '-');
     const dateSlug = announcement.announcementDate.slice(0, 10);
-    doc.save(`Surat_Pengumuman_Individual_TPA_TA_${yearSlug}_${dateSlug}.pdf`);
+    const customName = options?.fileName?.trim();
+    doc.save(
+      customName && customName.toLowerCase().endsWith('.pdf')
+        ? customName
+        : `Surat_Pengumuman_Individual_TPA_TA_${yearSlug}_${dateSlug}.pdf`,
+    );
     return;
   }
 
@@ -1689,7 +1798,7 @@ export async function downloadTpaAnnouncementPdf(
             name: principal.name,
             niy: principal.nip,
             sigData: activeSig.principalSignatureData,
-            stampData: activeSig.officialStampData,
+            stampData: resolveEffectivePrincipalStamp(settings?.signatureAssets),
             centerX: 43,
           },
           {
@@ -1698,6 +1807,7 @@ export async function downloadTpaAnnouncementPdf(
             name: treasurer.name,
             niy: treasurer.niy,
             sigData: activeSig.treasurerSignatureData,
+            stampData: resolveEffectiveTreasurerStamp(settings?.signatureAssets),
             centerX: 105,
           },
           {
@@ -1706,7 +1816,7 @@ export async function downloadTpaAnnouncementPdf(
             name: secretary.name,
             niy: secretary.niy,
             sigData: activeSig.secretarySignatureData,
-            stampData: activeSig.secretaryStampData,
+            stampData: resolveEffectiveSecretaryStamp(settings?.signatureAssets),
             centerX: 167,
           },
         ]
@@ -1717,7 +1827,7 @@ export async function downloadTpaAnnouncementPdf(
             name: principal.name,
             niy: principal.nip,
             sigData: activeSig.principalSignatureData,
-            stampData: activeSig.officialStampData,
+            stampData: resolveEffectivePrincipalStamp(settings?.signatureAssets),
             centerX: 54,
           },
           {
@@ -1726,7 +1836,7 @@ export async function downloadTpaAnnouncementPdf(
             name: secretary.name,
             niy: secretary.niy,
             sigData: activeSig.secretarySignatureData,
-            stampData: activeSig.secretaryStampData,
+            stampData: resolveEffectiveSecretaryStamp(settings?.signatureAssets),
             centerX: 156,
           },
         ];
@@ -1742,22 +1852,54 @@ export async function downloadTpaAnnouncementPdf(
       doc.setFont('helvetica', 'bold');
       doc.text(col.roleLine, col.centerX, y + 5, { align: 'center' });
 
+      let colNameY = y + 29;
       if (col.stampData) {
-        await addProportionalSigImage(doc, col.stampData, col.centerX - 13, y + 6, 22, 22);
+        if (col.roleLine !== 'Sekretaris SPMB') {
+          const stampPlacement = computeStampPdfPlacement(
+            activeSig.officialStampConfig,
+            col.centerX - 20,
+            y + 6,
+          );
+          colNameY = Math.max(colNameY, stampPlacement.topY + stampPlacement.sizeMm + 2.5);
+          await addProportionalSigImage(
+            doc,
+            col.stampData,
+            stampPlacement.centerX,
+            stampPlacement.topY,
+            stampPlacement.sizeMm,
+            stampPlacement.sizeMm,
+            stampPlacement.opacity,
+            'stamp',
+          );
+        } else {
+          await addProportionalSigImage(doc, col.stampData, col.centerX - 13, y + 6, 22, 22, 0.96, 'stamp');
+        }
       }
       if (col.sigData) {
-        await addProportionalSigImage(doc, col.sigData, col.centerX, y + 8, 38, 17);
+        const isTreasurer = col.roleLine === 'Bendahara Sekolah';
+        await addProportionalSigImage(
+          doc,
+          col.sigData,
+          isTreasurer && col.stampData && activeSig.officialStampConfig.positionPreset === 'LEFT_OVERLAP'
+            ? col.centerX + 5
+            : col.centerX,
+          y + 7,
+          isTreasurer ? 46 : 40,
+          isTreasurer ? 19 : 18,
+          1,
+          'signature',
+        );
       }
 
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
-      doc.text(col.name, col.centerX, y + 29, { align: 'center' });
+      doc.text(col.name, col.centerX, colNameY, { align: 'center' });
       if (col.niy) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.2);
         doc.setTextColor(51, 65, 85);
-        doc.text(`NIY. ${col.niy}`, col.centerX, y + 34, { align: 'center' });
+        doc.text(`NIY. ${col.niy}`, col.centerX, colNameY + 5, { align: 'center' });
       }
     }
 
@@ -1917,17 +2059,34 @@ export async function downloadTpaAnnouncementPdf(
   doc.text(`Metro, ${formattedDate}`, 128, y);
   doc.setFont('helvetica', 'bold');
   doc.text(`Kepala ${schoolName}`, 128, y + 5.5);
-  if (activeSig.officialStampData) {
-    await addProportionalSigImage(doc, activeSig.officialStampData, 132, y + 6.5, 20, 20);
+  const principalStampData = resolveEffectivePrincipalStamp(settings?.signatureAssets);
+  let colPrincipalNameY = y + 29;
+  if (principalStampData) {
+    const stampPlacement = computeStampPdfPlacement(
+      activeSig.officialStampConfig,
+      128,
+      y + 6.5,
+    );
+    colPrincipalNameY = Math.max(colPrincipalNameY, stampPlacement.topY + stampPlacement.sizeMm + 2.5);
+    await addProportionalSigImage(
+      doc,
+      principalStampData,
+      stampPlacement.centerX,
+      stampPlacement.topY,
+      stampPlacement.sizeMm,
+      stampPlacement.sizeMm,
+      stampPlacement.opacity,
+      'stamp',
+    );
   }
   if (activeSig.principalSignatureData) {
     await addProportionalSigImage(doc, activeSig.principalSignatureData, 146, y + 8.5, 36, 16);
   }
-  doc.text(principal.name, 128, y + 29);
+  doc.text(principal.name, 128, colPrincipalNameY);
   if (principal.nip) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.8);
-    doc.text(`NIY. ${principal.nip}`, 128, y + 34.5);
+    doc.text(`NIY. ${principal.nip}`, 128, colPrincipalNameY + 5.5);
   }
 
   const typeSlug = formatTpaAnnouncementTypeLabel(announcement.announcementType)

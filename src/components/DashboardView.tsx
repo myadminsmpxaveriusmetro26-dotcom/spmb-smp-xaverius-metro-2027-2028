@@ -46,6 +46,11 @@ import {
   type PublicBranding,
   type SchoolSettingsData,
 } from '../lib/api.ts';
+import {
+  REGISTRATION_WAVE_UNASSIGNED_KEY,
+  REGISTRATION_WAVE_UNASSIGNED_LABEL,
+  REGISTRATION_WAVES,
+} from '../lib/constants.ts';
 import { DEFAULT_FEE_CONFIG, UNIFORM_CATALOG } from '../lib/finance.ts';
 import { downloadUniformRecapPdf } from '../lib/paymentPdf.ts';
 import { buildUniformRecapPrintHtml } from '../lib/printDocument.ts';
@@ -61,7 +66,9 @@ interface DashboardViewProps {
   loading: boolean;
   years: AcademicYear[];
   selectedYearId: number | null;
+  selectedWave: string;
   onSelectYear: (yearId: number) => void;
+  onSelectWave: (wave: string) => void;
   onAddApplicant: () => void;
   onOpenApplicants: () => void;
   onOpenPayments?: () => void;
@@ -80,7 +87,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   loading,
   years,
   selectedYearId,
+  selectedWave,
   onSelectYear,
+  onSelectWave,
   onAddApplicant,
   onOpenApplicants,
   onOpenPayments,
@@ -91,6 +100,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [uniformSearch, setUniformSearch] = useState('');
   const [showUniformPrintPreview, setShowUniformPrintPreview] = useState(false);
   const kpi = stats?.kpi;
+  const waveCounts = stats?.waveCounts;
+  const activeWaveLabel =
+    selectedWave === 'all'
+      ? 'Semua Gelombang'
+      : selectedWave === REGISTRATION_WAVE_UNASSIGNED_KEY
+        ? REGISTRATION_WAVE_UNASSIGNED_LABEL
+        : selectedWave;
   const selectedYear =
     years.find((y) => y.id === selectedYearId) || stats?.selectedYear || null;
 
@@ -143,9 +159,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleExportUniformExcel = () => {
     const yearCode = selectedYear?.code || '-';
+    const waveSuffix =
+      selectedWave !== 'all' ? `_${activeWaveLabel.replace(/\s+/g, '_')}` : '';
     const aoa: Array<Array<string | number>> = [
       [(settings?.schoolName || branding.schoolName).toUpperCase()],
-      [`REKAPITULASI PEMBELIAN SERAGAM SPMB — TAHUN AJARAN ${yearCode}`],
+      [
+        `REKAPITULASI PEMBELIAN SERAGAM SPMB — TAHUN AJARAN ${yearCode}${
+          selectedWave !== 'all' ? ` (${activeWaveLabel.toUpperCase()})` : ''
+        }`,
+      ],
       ...(uniformSearch.trim() ? [[`Filter Siswa: "${uniformSearch.trim()}"`]] : []),
       [],
       ['Jenis Seragam', 'Jumlah Dibeli', 'Harga Satuan', 'Total Nominal'],
@@ -161,7 +183,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ws['!cols'] = [{ wch: 32 }, { wch: 16 }, { wch: 16 }, { wch: 20 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Rekap Seragam');
-    XLSX.writeFile(wb, `Rekap_Pembelian_Seragam_TA_${yearCode.replace('/', '-')}.xlsx`);
+    XLSX.writeFile(wb, `Rekap_Pembelian_Seragam_TA_${yearCode.replace('/', '-')}${waveSuffix}.xlsx`);
   };
 
   const handleExportUniformPdf = async () => {
@@ -169,7 +191,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       uniformFilterResult.rows,
       uniformFilterResult.grandQty,
       uniformFilterResult.grandAmount,
-      selectedYear?.code || '-',
+      `${selectedYear?.code || '-'}${selectedWave !== 'all' ? ` (${activeWaveLabel})` : ''}`,
       uniformSearch.trim(),
       settings || null,
     );
@@ -216,7 +238,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <p className="mt-1 text-xs text-[#DBEAFE]/85">
                 Peran: {user.role.replace('_', ' ')}
                 {user.position ? ` · ${user.position}` : ''}
-                {selectedYear ? ` · Periode Dipilih: ${selectedYear.code}` : ''}
+                {selectedYear ? ` · Periode: ${selectedYear.code}` : ''}
+                {` · ${activeWaveLabel}`}
               </p>
             </div>
           </div>
@@ -240,6 +263,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {y.code} {y.isActive ? '(Aktif)' : `(${y.status})`}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="dash-wave-select"
+                className="text-xs font-semibold text-[#DBEAFE] whitespace-nowrap"
+              >
+                Gelombang:
+              </label>
+              <select
+                id="dash-wave-select"
+                value={selectedWave}
+                onChange={(e) => onSelectWave(e.target.value)}
+                className="rounded-xl border border-white/25 bg-white/15 px-3 py-2 text-sm font-semibold text-white backdrop-blur-xs focus:border-white focus:outline-none [&>option]:text-slate-900"
+              >
+                <option value="all">Semua Gelombang</option>
+                {REGISTRATION_WAVES.map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+                {(waveCounts?.unassigned ?? 0) > 0 && (
+                  <option value={REGISTRATION_WAVE_UNASSIGNED_KEY}>
+                    {REGISTRATION_WAVE_UNASSIGNED_LABEL}
+                  </option>
+                )}
               </select>
             </div>
 
@@ -284,6 +334,55 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Clickable Wave Recap Bar */}
+        {waveCounts && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/15 pt-4">
+            <span className="mr-1 text-[11px] font-semibold text-[#DBEAFE]">
+              Filter Gelombang:
+            </span>
+            {[
+              { key: 'all', label: 'Semua Gelombang', count: waveCounts.total },
+              { key: 'Gelombang 1', label: 'Gelombang 1', count: waveCounts.wave1 },
+              { key: 'Gelombang 2', label: 'Gelombang 2', count: waveCounts.wave2 },
+              { key: 'Gelombang 3', label: 'Gelombang 3', count: waveCounts.wave3 },
+              ...(waveCounts.unassigned > 0
+                ? [
+                    {
+                      key: REGISTRATION_WAVE_UNASSIGNED_KEY,
+                      label: REGISTRATION_WAVE_UNASSIGNED_LABEL,
+                      count: waveCounts.unassigned,
+                    },
+                  ]
+                : []),
+            ].map((item) => {
+              const active = selectedWave === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onSelectWave(item.key)}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-white bg-white text-[#102A56] shadow-xs'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                      active
+                        ? 'bg-[#DBEAFE] text-[#102A56]'
+                        : 'bg-white/20 text-white'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Duplicate NISN alert if any */}
         {kpi && kpi.duplicateNisnCount > 0 && (
@@ -957,14 +1056,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {formatRupiah(financeSummary.totalArrears)}
               </p>
             </div>
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#EFF6FF] p-4 dark:border-blue-900/50 dark:bg-blue-950/25">
-              <p className="text-[11px] font-semibold text-[#102A56] dark:text-blue-200">
-                8. Total Nominal Seragam
-              </p>
-              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[#2563EB] dark:text-[#60A5FA]">
-                {formatRupiah(financeSummary.uniformGrandTotalAmount)}
-              </p>
-            </div>
             <div className="rounded-xl border border-[#E2E8F0] p-4 dark:border-slate-800">
               <p className="text-[11px] font-semibold text-slate-500">4. Total SPP</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[#102A56] dark:text-white">
@@ -991,6 +1082,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[#2563EB] dark:text-[#60A5FA]">
                 {formatRupiah(financeSummary.uppRecap.avgUpp)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#EFF6FF] p-4 dark:border-blue-900/50 dark:bg-blue-950/25">
+              <p className="text-[11px] font-semibold text-[#102A56] dark:text-blue-200">
+                8. Total Nominal Seragam
+              </p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[#2563EB] dark:text-[#60A5FA]">
+                {formatRupiah(financeSummary.uniformGrandTotalAmount)}
               </p>
             </div>
           </div>
@@ -1237,12 +1336,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <PrintPreviewModal
         open={showUniformPrintPreview}
         title="Cetak Rekapitulasi Pembelian Seragam SPMB"
-        subtitle={`Tahun Ajaran ${selectedYear?.code || '-'}${uniformSearch.trim() ? ` · Filter: ${uniformSearch.trim()}` : ''}`}
+        subtitle={`Tahun Ajaran ${selectedYear?.code || '-'}${selectedWave !== 'all' ? ` · ${activeWaveLabel}` : ''}${uniformSearch.trim() ? ` · Filter: ${uniformSearch.trim()}` : ''}`}
         html={buildUniformRecapPrintHtml(
           uniformFilterResult.rows,
           uniformFilterResult.grandQty,
           uniformFilterResult.grandAmount,
-          selectedYear?.code || '-',
+          `${selectedYear?.code || '-'}${selectedWave !== 'all' ? ` (${activeWaveLabel})` : ''}`,
           uniformSearch.trim(),
           settings || null,
         )}

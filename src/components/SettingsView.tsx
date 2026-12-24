@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  CheckCircle2,
   Cloud,
   Database,
   Download,
@@ -11,8 +12,11 @@ import {
   Moon,
   PenTool,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
+  SlidersHorizontal,
   Stamp,
   Sun,
   Trash2,
@@ -43,6 +47,7 @@ import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { GoogleWorkspacePanel } from './GoogleWorkspacePanel.tsx';
 import { SchoolLogo } from './SchoolLogo.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { TreasurerStampModal } from './TreasurerStampModal.tsx';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -71,9 +76,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDataRestored,
   onToast,
 }) => {
+  const canManageSettings = user.permissions.canManageSettings;
+  const canManageStamp =
+    user.role === 'ADMINISTRATOR' ||
+    Boolean(user.permissions.canManageStamp) ||
+    canManageSettings;
+
   const [subTab, setSubTab] = useState<
     'SCHOOL' | 'SIGNATURES' | 'GOOGLE_WORKSPACE' | 'ACCOUNT' | 'BACKUP' | 'LOGS'
-  >(user.permissions.canManageSettings ? 'SCHOOL' : 'ACCOUNT');
+  >(canManageSettings ? 'SCHOOL' : canManageStamp ? 'SIGNATURES' : 'ACCOUNT');
 
   // School settings form
   const [schoolName, setSchoolName] = useState(settings?.schoolName || 'SMP Xaverius Metro');
@@ -125,6 +136,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [applyToYear, setApplyToYear] = useState(false);
   const [newIncomeOption, setNewIncomeOption] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+
+  const [togglingActiveField, setTogglingActiveField] = useState<string | null>(null);
+  const [stampModalOpen, setStampModalOpen] = useState(false);
 
   // Personal profile & password form
   const [myFullName, setMyFullName] = useState(user.fullName);
@@ -321,14 +335,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     | 'officialStampData'
     | 'secretarySignatureData'
     | 'secretaryStampData'
-    | 'treasurerSignatureData';
+    | 'treasurerSignatureData'
+    | 'treasurerStampData';
 
   type SignatureActiveFlagKey =
     | 'principalSignatureActive'
     | 'officialStampActive'
     | 'secretarySignatureActive'
     | 'secretaryStampActive'
-    | 'treasurerSignatureActive';
+    | 'treasurerSignatureActive'
+    | 'treasurerStampActive';
 
   const handleSignatureAssetUpload = (
     field: SignatureImageSlotKey,
@@ -373,6 +389,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleToggleSignatureAssetActive = async (
+    activeField: SignatureActiveFlagKey,
+    label: string,
+  ) => {
+    const nextActive = signatureAssets[activeField] === false;
+    setTogglingActiveField(activeField);
+    try {
+      let res: { settings: SchoolSettingsData };
+      if (canManageSettings) {
+        res = await apiFetch<{ settings: SchoolSettingsData }>('/api/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            signatureAssets: {
+              [activeField]: nextActive,
+            },
+          }),
+        });
+      } else if (
+        canManageStamp &&
+        (activeField === 'treasurerStampActive' ||
+          activeField === 'officialStampActive' ||
+          activeField === 'secretaryStampActive')
+      ) {
+        res = await apiFetch<{ settings: SchoolSettingsData }>(
+          '/api/treasurer/stamp/settings',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              [activeField]: nextActive,
+            }),
+          },
+        );
+      } else {
+        onToast(
+          'error',
+          'Akses Terbatas',
+          'Anda tidak memiliki hak akses untuk mengubah status tampilan tanda tangan atau stempel ini.',
+        );
+        return;
+      }
+
+      if (res.settings?.signatureAssets) {
+        setSignatureAssets({
+          ...DEFAULT_SIGNATURE_ASSETS,
+          ...res.settings.signatureAssets,
+        });
+      } else {
+        setSignatureAssets((prev) => ({
+          ...prev,
+          [activeField]: nextActive,
+        }));
+      }
+      await onSettingsUpdated();
+      onToast(
+        'success',
+        nextActive ? `${label} Diaktifkan` : `${label} Dinonaktifkan`,
+        nextActive
+          ? `${label} akan otomatis tampil pada dokumen cetak & PDF pejabat terkait.`
+          : `${label} disembunyikan dari cetakan pejabat terkait tanpa menghapus gambar tersimpan.`,
+      );
+    } catch (err) {
+      onToast(
+        'error',
+        'Gagal Menyimpan Status',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setTogglingActiveField(null);
+    }
   };
 
   const handleAddIncomeOption = () => {
@@ -628,7 +715,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Profil Sekolah & Nominal Pembayaran
             </button>
           )}
-          {user.permissions.canManageSettings && (
+          {(canManageSettings || canManageStamp) && (
             <button
               type="button"
               onClick={() => requestSwitchSubTab('SIGNATURES')}
@@ -1106,15 +1193,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Kebijakan Tarif Biaya Lainnya & Harga Satuan Seragam */}
+          {/* Kebijakan Tarif Uang Komputer, Dana Siswa & Harga Satuan Seragam */}
           <div className="rounded-xl border border-[#DBEAFE] bg-[#F8FAFC] p-4 space-y-4 dark:border-blue-900/50 dark:bg-slate-800/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-bold text-[#102A56] dark:text-[#93C5FD]">
-                  Kebijakan Tarif Biaya Lainnya & Harga Satuan Seragam SPMB
+                  Kebijakan Tarif Uang Komputer (Bagian A), Dana Siswa (Bagian B) &amp; Harga Satuan Seragam
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Menjadi tarif bawaan bagi seluruh calon murid baru (nominal SPP & UPP tetap diinput manual per siswa).
+                  Menjadi tarif bawaan bagi seluruh calon murid baru (nominal SPP &amp; UPP tetap diinput manual per siswa; Uang Komputer masuk ke Bagian A Rincian Biaya Pendidikan).
                 </p>
               </div>
               <button
@@ -1130,7 +1217,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className="block text-[11px] font-semibold mb-1">
-                  Uang Praktik Komputer (Rp)
+                  Uang Komputer / Praktik Komputer — Bagian A (Rp)
                 </label>
                 <input
                   type="number"
@@ -1340,7 +1427,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="h-4 w-4 rounded border-slate-300 text-[#2563EB]"
                 />
                 <span>
-                  Terapkan perubahan tarif Biaya Lainnya & harga satuan seragam ini ke data tagihan siswa yang sudah tercatat pada tahun ajaran terpilih (tidak mengubah SPP, UPP, atau jumlah beli seragam)
+                  Terapkan perubahan tarif Uang Komputer, Dana Siswa &amp; harga satuan seragam ini ke data tagihan siswa yang sudah tercatat pada tahun ajaran terpilih (tidak mengubah SPP, UPP, atau jumlah beli seragam)
                 </span>
               </label>
             )}
@@ -1364,7 +1451,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* PENGATURAN TANDA TANGAN DAN STEMPEL */}
-      {subTab === 'SIGNATURES' && user.permissions.canManageSettings && (
+      {subTab === 'SIGNATURES' && (canManageSettings || canManageStamp) && (
         <form
           onSubmit={handleSaveSettings}
           className="rounded-2xl border border-[#E2E8F0] bg-white p-5 sm:p-6 space-y-6 dark:border-slate-800 dark:bg-slate-900"
@@ -1379,22 +1466,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   PENGATURAN TANDA TANGAN DAN STEMPEL
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                  Atur nama, NIY, serta tanda tangan dan stempel resmi untuk Kepala Sekolah, Sekretaris, dan Bendahara Sekolah. Gunakan tombol Aktif/Nonaktif untuk menampilkan atau menyembunyikan tanda tangan/stempel pada dokumen cetak & PDF tanpa menghapus file gambar yang tersimpan.
+                  Atur nama, NIY, serta tanda tangan dan stempel resmi untuk Kepala Sekolah, Sekretaris, dan Bendahara Sekolah. Gunakan tombol Aktif/Nonaktif untuk menampilkan atau menyembunyikan tanda tangan/stempel pada dokumen cetak &amp; PDF tanpa menghapus file gambar yang tersimpan.
                 </p>
               </div>
             </div>
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              {savingSettings ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4 text-[#DBEAFE]" />
+            <div className="flex flex-wrap items-center gap-2">
+              {canManageStamp && (
+                <button
+                  type="button"
+                  onClick={() => setStampModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-semibold text-[#102A56] hover:bg-[#DBEAFE]/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#2563EB]" />
+                  <span>Atur Posisi &amp; Ukuran Stempel</span>
+                </button>
               )}
-              <span>Simpan Pengaturan</span>
-            </button>
+              {canManageSettings && (
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+                >
+                  {savingSettings ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4 text-[#DBEAFE]" />
+                  )}
+                  <span>Simpan Pengaturan</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {(
@@ -1461,14 +1562,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               },
               {
                 roleKey: 'BENDAHARA',
-                roleTitle: '3. Bendahara Sekolah',
+                roleTitle: '3. Bendahara Sekolah / Bendahara SPMB',
                 roleSubtitle:
                   'Digunakan pada Kuitansi Pembayaran, Rincian Biaya Pendidikan, Pembelian Seragam, Daftar Pembayaran SPP/UPP/Seragam, dan Rekapitulasi Pembayaran SPMB.',
-                nameLabel: 'Nama Bendahara Sekolah',
+                nameLabel: 'Nama Bendahara',
                 nameValue: treasurerName,
                 onNameChange: setTreasurerName,
                 namePlaceholder: 'Nama lengkap Bendahara Sekolah',
-                niyLabel: 'NIY Bendahara Sekolah',
+                niyLabel: 'NIY Bendahara',
                 niyValue: treasurerNiy,
                 onNiyChange: setTreasurerNiy,
                 niyPlaceholder: 'NIY Bendahara Sekolah',
@@ -1476,14 +1577,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {
                     field: 'treasurerSignatureData' as const,
                     activeField: 'treasurerSignatureActive' as const,
-                    title: 'Tanda Tangan Bendahara Sekolah',
+                    title: 'Tanda Tangan Bendahara',
                     hint: 'PNG transparan / JPG / JPEG (maks. 2 MB)',
                     isStamp: false,
+                  },
+                  {
+                    field: 'treasurerStampData' as const,
+                    activeField: 'treasurerStampActive' as const,
+                    title: 'Stempel Bendahara',
+                    hint: 'PNG transparan disarankan (maks. 2 MB)',
+                    isStamp: true,
                   },
                 ],
               },
             ] as const
-          ).map((role) => (
+          )
+            .filter((role) => canManageSettings || role.roleKey === 'BENDAHARA')
+            .map((role) => (
             <div
               key={role.roleKey}
               className="rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] p-4 sm:p-5 space-y-4 dark:border-slate-700 dark:bg-slate-800/40"
@@ -1505,9 +1615,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="text"
                     value={role.nameValue}
-                    onChange={(e) => role.onNameChange(e.target.value)}
+                    readOnly={!canManageSettings}
+                    onChange={(e) => canManageSettings && role.onNameChange(e.target.value)}
                     placeholder={role.namePlaceholder}
-                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none read-only:bg-slate-100 read-only:text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:read-only:bg-slate-800"
                   />
                 </div>
                 <div>
@@ -1517,17 +1628,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="text"
                     value={role.niyValue}
-                    onChange={(e) => role.onNiyChange(e.target.value)}
+                    readOnly={!canManageSettings}
+                    onChange={(e) => canManageSettings && role.onNiyChange(e.target.value)}
                     placeholder={role.niyPlaceholder}
-                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-mono text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-mono text-[#0F172A] focus:border-[#2563EB] focus:outline-none read-only:bg-slate-100 read-only:text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:read-only:bg-slate-800"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {role.slots.map((slot) => {
-                  const currentData = signatureAssets[slot.field];
+                  const ownData = signatureAssets[slot.field];
+                  const usingSharedStamp =
+                    slot.isStamp &&
+                    !ownData &&
+                    slot.field !== 'officialStampData' &&
+                    Boolean(signatureAssets.officialStampData);
+                  const displayData = ownData || (usingSharedStamp ? signatureAssets.officialStampData : null);
                   const isActive = signatureAssets[slot.activeField] !== false;
+                  const canToggleThisSlot =
+                    canManageSettings ||
+                    (canManageStamp && slot.field === 'treasurerStampData');
+                  const isToggling = togglingActiveField === slot.activeField;
                   return (
                     <div
                       key={slot.field}
@@ -1545,33 +1667,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                              !currentData
+                              !displayData
                                 ? 'bg-slate-100 text-slate-500 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                                 : isActive
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
                                   : 'bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
                             }`}
                           >
-                            {!currentData ? 'Belum Diunggah' : isActive ? 'Aktif' : 'Nonaktif'}
+                            {!displayData ? 'Belum Diunggah' : isActive ? 'Aktif' : 'Nonaktif'}
                           </span>
                         </div>
                       </div>
 
-                      <div className="relative flex h-28 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-3 dark:border-slate-700 dark:bg-slate-950/70">
-                        {currentData ? (
+                      <div
+                        className="relative flex h-28 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-3 dark:border-slate-700 dark:bg-slate-950/70"
+                        style={
+                          slot.isStamp
+                            ? {
+                                backgroundImage:
+                                  'linear-gradient(45deg, rgba(148,163,184,0.14) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.14) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.14) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.14) 75%)',
+                                backgroundSize: '14px 14px',
+                                backgroundPosition: '0 0, 0 7px, 7px -7px, -7px 0px',
+                              }
+                            : undefined
+                        }
+                      >
+                        {displayData ? (
                           <>
                             <img
-                              src={currentData}
+                              src={displayData}
                               alt={slot.title}
                               className={`max-h-22 max-w-full object-contain transition-opacity ${
-                                isActive ? 'opacity-100' : 'opacity-35 grayscale'
-                              }`}
+                                slot.isStamp ? 'aspect-square mix-blend-multiply dark:mix-blend-normal' : ''
+                              } ${isActive ? 'opacity-100' : 'opacity-35 grayscale'}`}
                             />
-                            {!isActive && (
+                            {!isActive ? (
                               <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900/80 px-2 py-0.5 text-[10px] font-semibold text-white">
                                 Nonaktif — Gambar tetap tersimpan
                               </span>
-                            )}
+                            ) : usingSharedStamp ? (
+                              <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#102A56]/80 px-2 py-0.5 text-[10px] font-medium text-white">
+                                Menggunakan stempel sekolah tersimpan
+                              </span>
+                            ) : slot.field === 'officialStampData' &&
+                              signatureAssets.officialStampDriveFileId ? (
+                              <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-emerald-700/85 px-2 py-0.5 text-[10px] font-medium text-white">
+                                Arsip Drive: {signatureAssets.officialStampDriveFolderName || 'ADMINISTRASI'}
+                              </span>
+                            ) : null}
                           </>
                         ) : (
                           <div className="flex flex-col items-center gap-1.5 text-slate-400">
@@ -1587,93 +1730,106 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#102A56] hover:bg-[#DBEAFE]/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                            {currentData ? (
-                              <ImageIcon className="h-3.5 w-3.5 text-[#2563EB]" />
-                            ) : (
-                              <Upload className="h-3.5 w-3.5 text-[#2563EB]" />
+                      {(canManageSettings || canToggleThisSlot) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canManageSettings && (
+                              <>
+                                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#102A56] hover:bg-[#DBEAFE]/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                  {ownData ? (
+                                    <ImageIcon className="h-3.5 w-3.5 text-[#2563EB]" />
+                                  ) : (
+                                    <Upload className="h-3.5 w-3.5 text-[#2563EB]" />
+                                  )}
+                                  <span>{ownData ? 'Ganti Gambar' : 'Unggah Gambar'}</span>
+                                  <input
+                                    type="file"
+                                    accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      handleSignatureAssetUpload(
+                                        slot.field,
+                                        slot.activeField,
+                                        slot.title,
+                                        file,
+                                      );
+                                      e.currentTarget.value = '';
+                                    }}
+                                  />
+                                </label>
+                                {ownData && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSignatureAssets((prev) => ({
+                                        ...prev,
+                                        [slot.field]: null,
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>Hapus</span>
+                                  </button>
+                                )}
+                              </>
                             )}
-                            <span>{currentData ? 'Ganti Gambar' : 'Unggah Gambar'}</span>
-                            <input
-                              type="file"
-                              accept=".png,.jpg,.jpeg,image/png,image/jpeg"
-                              className="hidden"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                handleSignatureAssetUpload(
-                                  slot.field,
-                                  slot.activeField,
-                                  slot.title,
-                                  file,
-                                );
-                                e.currentTarget.value = '';
-                              }}
-                            />
-                          </label>
-                          {currentData && (
+                          </div>
+
+                          {canToggleThisSlot && (
                             <button
                               type="button"
+                              role="switch"
+                              aria-checked={isActive}
+                              disabled={isToggling}
                               onClick={() =>
-                                setSignatureAssets((prev) => ({
-                                  ...prev,
-                                  [slot.field]: null,
-                                }))
+                                handleToggleSignatureAssetActive(slot.activeField, slot.title)
                               }
-                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                                isActive
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              <span>Hapus</span>
+                              {isToggling ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <span
+                                  className={`inline-block h-2.5 w-2.5 rounded-full ${
+                                    isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                                  }`}
+                                />
+                              )}
+                              <span>{isActive ? 'Aktif di Cetakan' : 'Nonaktif'}</span>
                             </button>
                           )}
                         </div>
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isActive}
-                          onClick={() =>
-                            setSignatureAssets((prev) => ({
-                              ...prev,
-                              [slot.activeField]: !isActive,
-                            }))
-                          }
-                          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                            isActive
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-2.5 w-2.5 rounded-full ${
-                              isActive ? 'bg-emerald-500' : 'bg-slate-400'
-                            }`}
-                          />
-                          <span>{isActive ? 'Aktif di Cetakan' : 'Nonaktif'}</span>
-                        </button>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
+
             </div>
           ))}
 
-          <div className="flex justify-end border-t border-slate-100 pt-4 dark:border-slate-800">
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              {savingSettings ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4 text-[#DBEAFE]" />
-              )}
-              <span>Simpan Tanda Tangan & Stempel</span>
-            </button>
-          </div>
+          {canManageSettings && (
+            <div className="flex justify-end border-t border-slate-100 pt-4 dark:border-slate-800">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
+              >
+                {savingSettings ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4 text-[#DBEAFE]" />
+                )}
+                <span>Simpan Tanda Tangan &amp; Stempel</span>
+              </button>
+            </div>
+          )}
         </form>
       )}
 
@@ -1993,6 +2149,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
       </ConfirmDialog>
+
+      <TreasurerStampModal
+        open={stampModalOpen}
+        settings={settings}
+        onClose={() => setStampModalOpen(false)}
+        onUpdated={onSettingsUpdated}
+        onToast={onToast}
+      />
     </div>
   );
 };

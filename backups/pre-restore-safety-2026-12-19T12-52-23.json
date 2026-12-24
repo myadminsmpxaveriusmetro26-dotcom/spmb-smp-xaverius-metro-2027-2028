@@ -1,0 +1,245 @@
+{
+  "schemaVersion": "1.4",
+  "exportedAt": "2026-12-19T12:52:23.480Z",
+  "schoolName": "SMP Xaverius Metro",
+  "integrity": {
+    "schemaVersion": "1.4",
+    "tableCounts": {
+      "schoolSettings": 1,
+      "academicYears": 1,
+      "applicants": 1,
+      "parents": 1,
+      "applicantDocuments": 0,
+      "registrationStatus": 1,
+      "applicantPayments": 0,
+      "applicantPaymentTransactions": 0,
+      "tpaSettings": 0,
+      "applicantTpaScores": 0,
+      "tpaHistory": 0,
+      "tpaAnnouncements": 0,
+      "activityLogs": 3,
+      "users": 1
+    },
+    "totalRecords": 9,
+    "checksumSha256": "2de826064e910e8fed7c3e7d98ecbeb5204f67354fcad0c8bc3764c7a84a9421",
+    "verifiedComplete": true
+  },
+  "metadata": {
+    "userProfiles": [
+      {
+        "id": 2,
+        "userId": 2,
+        "fullName": "E2E Verify Admin",
+        "phone": null,
+        "position": "Administrator Utama SPMB",
+        "avatarUrl": null,
+        "themePreference": "light",
+        "updatedAt": "2026-12-19T12:52:16.685Z"
+      }
+    ]
+  },
+  "data": {
+    "schoolSettings": [
+      {
+        "id": 1,
+        "schoolName": "SMP Xaverius Metro",
+        "appName": "SPMB SMP XAVERIUS METRO",
+        "tagline": "Smart Admission Management System",
+        "logoData": null,
+        "address": "Jl. Jenderal Sudirman No. 12, Metro Pusat, Kota Metro, Lampung",
+        "phone": "(0725) 41234",
+        "email": "spmb@smpxaveriusmetro.sch.id",
+        "website": "https://smpxaveriusmetro.sch.id",
+        "principalName": "Kepala SMP Xaverius Metro",
+        "principalNip": "-",
+        "committeeHeadName": "Sekretaris SPMB",
+        "secretaryNiy": "-",
+        "treasurerName": "Bendahara Sekolah",
+        "treasurerNiy": "-",
+        "regNumberFormat": "SPMB-{TAHUN}-{URUT}",
+        "defaultInitialPaymentAmount": 0,
+        "notifyOnNewApplicant": true,
+        "notifyOnIncompleteDocs": true,
+        "notifyOnDuplicateNisn": true,
+        "incomeOptions": null,
+        "feeConfig": null,
+        "updatedAt": "2026-12-19T12:52:17.824Z"
+      }
+    ],
+    "academicYears": [
+      {
+        "id": 2,
+        "code": "2027/2028",
+        "name": "Tahun Ajaran 2027/2028",
+        "registrationPrefix": "SPMB-2728-",
+        "status": "ACTIVE",
+        "isActive": true,
+        "startDate": "2027-01-02",
+        "endDate": "2027-07-15",
+        "quota": 250,
+        "initialPaymentNominal": 0,
+        "notes": "Tahun ajaran awal sistem SPMB SMP Xaverius Metro",
+        "createdBy": null,
+        "createdAt": "2026-12-19T12:52:17.373Z",
+        "updatedAt": "2026-12-19T12:52:17.373Z"
+      }
+    ],
+    "applicants": [
+      {
+        "id": 1,
+        "academicYearId": 2,
+        "registrationNumber": "SPMB-2728-0001",
+        "registrationDate": "2027-01-10",
+        "fullName": "TEST_SISWA_E2E_PERSIST",
+        "gender": "Laki-laki",
+        "nisn": "9999000011",
+        "nik": null,
+        "birthPlace": "Metro",
+        "birthDate": "2015-05-05",
+        "religion": "Katolik",
+        "address": "Jl. Uji Coba Permanen No. 1",
+        "village": "Metro",
+        "district": "Metro Pusat",
+        "city": "Kota Metro",
+        "province": "Lampung",
+        "whatsappNumber": "081200000011",
+        "originSchoolName": "SD E2E Test",
+        "originSchoolNpsn": null,
+        "originSchoolAddress": null,
+        "graduationYear": "2027",
+        "registrationPath": "Reguler",
+        "academicAchievement": null,
+        "nonAcademicAchievement": null,
+        "scholarshipInfo": null,
+        "residenceChoice": "Orang Tua/Wali",
+        "additionalNotes": null,
+        "registrationMode": "Pendaftaran Offline",
+        "currentStatus": "Menunggu Verifikasi",
+        "fileReturnStatus": "Belum kembali",
+        "fileSubmittedDate": null,
+        "fileReturnedDate": null,
+        "fileNotes": null,
+        "fileReceiverName": null,
+        "interviewStatus": "Belum wawancara",
+        "interviewDate": null,
+        "interviewTime": null,
+        "interviewerName": null,
+        "interviewNotes": null,
+        "initialPaymentStatus": "-",
+        "initialPaymentAmount": 0,
+        "initialPaymentDate": null,
+        "initialPaymentMethod": null,
+        "initialPaymentReceiptNumber": null,
+        "initialPaymentProofData": null,
+        "initialPaymentProofName": null,
+        "initialPaymentVerifierName": null,
+        "createdBy": 2,
+        "updatedBy": 2,
+        "createdAt": "2026-12-19T12:52:18.192Z",
+        "updatedAt": "2026-12-19T12:52:18.192Z"
+      }
+    ],
+    "parents": [
+      {
+        "id": 1,
+        "applicantId": 1,
+        "fatherName": "Ayah E2E",
+        "fatherJob": null,
+        "fatherEducation": null,
+        "fatherPhone": null,
+        "fatherIncome": null,
+        "motherName": "Ibu E2E",
+        "motherJob": null,
+        "motherEducation": null,
+        "motherPhone": null,
+        "motherIncome": null,
+        "guardianName": null,
+        "guardianPhone": null,
+        "parentAddress": null,
+        "updatedAt": "2026-12-19T12:52:18.192Z"
+      }
+    ],
+    "applicantDocuments": [],
+    "registrationStatus": [
+      {
+        "id": 1,
+        "applicantId": 1,
+        "status": "Menunggu Verifikasi",
+        "notes": "Pendaftaran baru (Pendaftaran Offline) dicatat ke sistem SPMB.",
+        "changedBy": 2,
+        "changedAt": "2026-12-19T12:52:18.192Z"
+      }
+    ],
+    "applicantPayments": [],
+    "applicantPaymentTransactions": [],
+    "tpaSettings": [],
+    "applicantTpaScores": [],
+    "tpaHistory": [],
+    "tpaAnnouncements": [],
+    "activityLogs": [
+      {
+        "id": 2,
+        "userId": 2,
+        "userName": "E2E Verify Admin",
+        "action": "BOOTSTRAP_ADMIN",
+        "entityType": "USER",
+        "entityId": "2",
+        "description": "Aktivasi akun Administrator utama (e2e_admin_verify)",
+        "metadata": null,
+        "createdAt": "2026-12-19T12:52:17.130Z"
+      },
+      {
+        "id": 3,
+        "userId": 2,
+        "userName": "E2E Verify Admin",
+        "action": "CREATE_APPLICANT",
+        "entityType": "APPLICANT",
+        "entityId": "1",
+        "description": "E2E Verify Admin menambahkan pendaftar baru TEST_SISWA_E2E_PERSIST (SPMB-2728-0001) melalui Pendaftaran Offline",
+        "metadata": {
+          "nisn": "9999000011",
+          "registrationNumber": "SPMB-2728-0001"
+        },
+        "createdAt": "2026-12-19T12:52:18.567Z"
+      },
+      {
+        "id": 4,
+        "userId": 2,
+        "userName": "E2E Verify Admin",
+        "action": "BACKUP_EXPORT",
+        "entityType": "SYSTEM",
+        "entityId": null,
+        "description": "E2E Verify Admin mengekspor cadangan database penuh v1.4 (8 data, passwordHash terenkripsi).",
+        "metadata": null,
+        "createdAt": "2026-12-19T12:52:21.109Z"
+      }
+    ],
+    "users": [
+      {
+        "id": 2,
+        "uid": "local-admin-1797684736807",
+        "username": "e2e_admin_verify",
+        "email": "e2e-admin@test.invalid",
+        "passwordHash": "enc:v1:SYOtpryjp6Vv/9WOPr7bnw==.+BlsWpZS/TRxnMVS.JxjmrlvRAe5KDHkQpIYJcA==.LkerBhag/Vgxd6oBJ9xDdPKqqGmkoXmDxOBfS9hwNJq9EnFhXpvU1I2CmSKq9xKOnc6NKt3/Jsjvs2xa9qJ1M+c87xbXX/I6khMqhq9mrfg5XmxsC0ahVpE2YhOykc48n6RSNYL34u3KU8RQ4Us7dSX5+njl1SUExkU9F2NquffLIq1Fg4fv6eDEVcgYT+EKI4BlfLasDKBjIhrgsws3l3g=",
+        "role": "ADMINISTRATOR",
+        "isActive": true,
+        "permissions": {
+          "canManageStamp": true,
+          "canManageUsers": true,
+          "canViewReports": true,
+          "canBackupRestore": true,
+          "canEditApplicant": true,
+          "canExportReports": true,
+          "canManageSettings": true,
+          "canCreateApplicant": true,
+          "canDeleteApplicant": true,
+          "canVerifyApplicant": true,
+          "canManageAcademicYears": true
+        },
+        "lastLoginAt": "2026-12-19T12:52:16.863Z",
+        "createdAt": "2026-12-19T12:52:16.685Z",
+        "updatedAt": "2026-12-19T12:52:16.685Z"
+      }
+    ]
+  }
+}

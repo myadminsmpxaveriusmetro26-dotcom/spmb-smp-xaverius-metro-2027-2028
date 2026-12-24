@@ -11,7 +11,11 @@ import type {
   UniformKey,
   UniformPricesConfig,
 } from './finance.ts';
-import type { SchoolSignatureAssets } from './signatureAssets.ts';
+import type {
+  SchoolSignatureAssets,
+  StampPlacementConfig,
+  StampPositionPreset,
+} from './signatureAssets.ts';
 import type { BeritaAcaraSavedMeta, BeritaAcaraTemplateType } from './beritaAcara.ts';
 
 import type {
@@ -48,6 +52,8 @@ export type {
   PaymentTransactionLike,
   PublicTpaLookupResponse,
   SchoolSignatureAssets,
+  StampPlacementConfig,
+  StampPositionPreset,
   TpaAnnouncementItem,
   TpaAnnouncementSnapshotItem,
   TpaAnnouncementSortMode,
@@ -81,6 +87,7 @@ export interface UserPermissions {
   canManageUsers: boolean;
   canManageSettings: boolean;
   canBackupRestore: boolean;
+  canManageStamp?: boolean;
 }
 
 export interface AuthUser {
@@ -88,7 +95,15 @@ export interface AuthUser {
   uid: string;
   username: string;
   email: string;
-  role: 'ADMINISTRATOR' | 'OPERATOR' | 'KEPALA_SEKOLAH' | 'PANITIA' | string;
+  role:
+    | 'ADMINISTRATOR'
+    | 'OPERATOR'
+    | 'KEPALA_SEKOLAH'
+    | 'BENDAHARA'
+    | 'WAWANCARA'
+    | 'PROMOSI'
+    | 'PANITIA'
+    | string;
   isActive: boolean;
   permissions: UserPermissions;
   fullName: string;
@@ -150,6 +165,7 @@ export interface ApplicantListItem {
   registrationNumber: string;
   registrationDate: string;
   registrationMode: string;
+  registrationWave?: string | null;
   fullName: string;
   gender: string;
   religion?: string;
@@ -198,6 +214,7 @@ export interface ApplicantDetail {
   registrationNumber: string;
   registrationDate: string;
   registrationMode: string;
+  registrationWave?: string | null;
   fullName: string;
   gender: string;
   nisn: string;
@@ -354,8 +371,18 @@ export interface PaymentsOverviewResponse {
   financeSummary: FinanceRecapSummary;
 }
 
+export interface WaveCounts {
+  total: number;
+  wave1: number;
+  wave2: number;
+  wave3: number;
+  unassigned: number;
+}
+
 export interface DashboardStats {
   selectedYear: AcademicYear | null;
+  selectedWave?: string;
+  waveCounts?: WaveCounts;
   kpi: {
     totalApplicants: number;
     totalMale: number;
@@ -400,6 +427,7 @@ export interface DashboardStats {
     originSchoolName: string;
     registrationDate: string;
     registrationMode: string;
+    registrationWave?: string | null;
     currentStatus: string;
     fileReturnStatus: string;
     interviewStatus: string;
@@ -541,6 +569,38 @@ export function setTokenRefresher(refresher: (() => Promise<string | null>) | nu
   tokenRefresher = refresher;
 }
 
+export type WorkspaceTokenErrorCode =
+  | 'WORKSPACE_TOKEN_MISSING'
+  | 'WORKSPACE_TOKEN_INVALID'
+  | 'WORKSPACE_TOKEN_EXPIRED';
+
+export type WorkspaceAssetErrorCode =
+  | 'WORKSPACE_LEGACY_ASSET_INACCESSIBLE'
+  | 'WORKSPACE_ASSET_ACCESS_DENIED'
+  | 'WORKSPACE_ASSET_NOT_FOUND';
+
+const WORKSPACE_TOKEN_ERROR_CODES = new Set<string>([
+  'WORKSPACE_TOKEN_MISSING',
+  'WORKSPACE_TOKEN_INVALID',
+  'WORKSPACE_TOKEN_EXPIRED',
+]);
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function isWorkspaceTokenErrorCode(code: unknown): code is WorkspaceTokenErrorCode {
+  return typeof code === 'string' && WORKSPACE_TOKEN_ERROR_CODES.has(code);
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -548,15 +608,20 @@ export async function apiFetch<T>(
   const method = (options.method || 'GET').toUpperCase();
   const isMutation = method !== 'GET' && method !== 'HEAD';
 
-  if (isMutation && typeof navigator !== 'undefined' && !navigator.onLine) {
-    window.dispatchEvent(new CustomEvent('spmb:offline-save-blocked'));
+  if (isMutation && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('spmb:offline-save-blocked'));
+    }
     throw new Error(
       'Koneksi internet terputus. Data belum tersimpan ke server database — pastikan jaringan aktif lalu coba simpan kembali.',
     );
   }
 
+  // Snapshot initial headers once so both the initial attempt and any 401 retry preserve all custom headers
+  const preservedHeaders = new Headers(options.headers || {});
+
   const executeFetch = async (tokenOverride?: string | null): Promise<Response> => {
-    const headers = new Headers(options.headers || {});
+    const headers = new Headers(preservedHeaders);
     if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
       headers.set('Content-Type', 'application/json');
     }
@@ -568,6 +633,7 @@ export async function apiFetch<T>(
     }
     return fetch(path, {
       ...options,
+      credentials: options.credentials ?? 'same-origin',
       headers,
     });
   };
@@ -590,37 +656,49 @@ export async function apiFetch<T>(
     path.startsWith('/api/auth/login') || path.startsWith('/api/auth/bootstrap-admin');
 
   if (res.status === 401 && !isAuthEndpoint && inMemoryToken) {
-    let refreshed = false;
-    if (!inMemoryToken.startsWith('spmb.') && tokenRefresher) {
-      try {
-        const nextToken = await tokenRefresher();
-        if (nextToken && nextToken !== inMemoryToken) {
-          setAuthToken(nextToken);
-          res = await executeFetch(nextToken);
-          refreshed = res.ok;
-        }
-      } catch {
-        // fallback to session expiration handling below
-      }
+    let isWorkspaceError401 = false;
+    try {
+      const peek = (await res.clone().json()) as { code?: unknown };
+      isWorkspaceError401 = isWorkspaceTokenErrorCode(peek?.code);
+    } catch {
+      // ignore non-json 401 response
     }
 
-    if (res.status === 401 && !refreshed) {
-      setAuthToken(null);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('spmb:auth-expired'));
+    if (!isWorkspaceError401) {
+      let refreshed = false;
+      if (!inMemoryToken.startsWith('spmb.') && tokenRefresher) {
+        try {
+          const nextToken = await tokenRefresher();
+          if (nextToken && nextToken !== inMemoryToken) {
+            setAuthToken(nextToken);
+            res = await executeFetch(nextToken);
+            refreshed = res.ok;
+          }
+        } catch {
+          // fallback to session expiration handling below
+        }
+      }
+
+      if (res.status === 401 && !refreshed) {
+        setAuthToken(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('spmb:auth-expired'));
+        }
       }
     }
   }
 
   if (!res.ok) {
     let errorMsg = `Permintaan gagal (${res.status})`;
+    let errorCode: string | undefined;
     try {
-      const data = await res.json();
+      const data = (await res.json()) as { error?: string; code?: string };
       if (data?.error) errorMsg = data.error;
+      if (typeof data?.code === 'string') errorCode = data.code;
     } catch {
       // ignore non-json error body
     }
-    throw new Error(errorMsg);
+    throw new ApiError(errorMsg, res.status, errorCode);
   }
 
   return (await res.json()) as T;

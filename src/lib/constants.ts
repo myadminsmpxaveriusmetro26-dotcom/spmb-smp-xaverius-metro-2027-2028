@@ -38,9 +38,8 @@ export function resolveIncomeOptions(custom?: string[] | null): string[] {
 
 export const DOC_SLOTS: Array<{
   type:
-    | 'FOTO'
-    | 'KK'
     | 'AKTA'
+    | 'KK'
     | 'IJAZAH'
     | 'LAINNYA'
     | 'PIAGAM_1'
@@ -48,9 +47,8 @@ export const DOC_SLOTS: Array<{
     | 'PIAGAM_3';
   label: string;
 }> = [
-  { type: 'FOTO', label: 'Foto Calon Murid' },
-  { type: 'KK', label: 'Kartu Keluarga (KK)' },
   { type: 'AKTA', label: 'Akta Kelahiran' },
+  { type: 'KK', label: 'Kartu Keluarga (KK)' },
   { type: 'IJAZAH', label: 'Ijazah / SKL SD/MI' },
   { type: 'LAINNYA', label: 'Biodata Diri / Rapor' },
   { type: 'PIAGAM_1', label: 'Piagam Juara 1' },
@@ -58,9 +56,11 @@ export const DOC_SLOTS: Array<{
   { type: 'PIAGAM_3', label: 'Piagam Juara 3' },
 ];
 
-export const DOC_TYPE_LABELS: Record<string, string> = Object.fromEntries(
-  DOC_SLOTS.map((slot) => [slot.type, slot.label]),
-);
+export const DOC_TYPE_LABELS: Record<string, string> = {
+  ...Object.fromEntries(DOC_SLOTS.map((slot) => [slot.type, slot.label])),
+  // Label kompatibilitas untuk arsip lama yang sudah tersimpan di database
+  FOTO: 'Foto Calon Murid (Arsip Lama)',
+};
 
 export function getDocumentTypeLabel(documentType: string): string {
   return DOC_TYPE_LABELS[documentType] || documentType;
@@ -88,3 +88,41 @@ export function formatInitialPaymentStatusLabel(status?: string | null): string 
   return status;
 }
 
+export const REGISTRATION_WAVES = [
+  'Gelombang 1',
+  'Gelombang 2',
+  'Gelombang 3',
+] as const;
+
+export type RegistrationWave = (typeof REGISTRATION_WAVES)[number];
+
+export const REGISTRATION_WAVE_UNASSIGNED_KEY = 'unassigned';
+export const REGISTRATION_WAVE_UNASSIGNED_LABEL = 'Belum Ditetapkan';
+
+export function isValidRegistrationWave(value: unknown): value is RegistrationWave {
+  return (
+    typeof value === 'string' &&
+    (REGISTRATION_WAVES as readonly string[]).includes(value.trim())
+  );
+}
+
+export function normalizeRegistrationWave(value?: unknown): RegistrationWave | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'gelombang 1' || lower === '1' || lower === 'gel 1' || lower === 'g1') {
+    return 'Gelombang 1';
+  }
+  if (lower === 'gelombang 2' || lower === '2' || lower === 'gel 2' || lower === 'g2') {
+    return 'Gelombang 2';
+  }
+  if (lower === 'gelombang 3' || lower === '3' || lower === 'gel 3' || lower === 'g3') {
+    return 'Gelombang 3';
+  }
+  return null;
+}
+
+export function formatRegistrationWaveLabel(value?: string | null): string {
+  return normalizeRegistrationWave(value) || REGISTRATION_WAVE_UNASSIGNED_LABEL;
+}

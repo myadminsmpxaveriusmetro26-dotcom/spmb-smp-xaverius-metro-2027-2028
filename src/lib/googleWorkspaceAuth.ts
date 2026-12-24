@@ -5,14 +5,11 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { auth } from './firebase.ts';
+import { workspaceAuth } from './firebase.ts';
+import { WORKSPACE_SCOPES } from './googleWorkspaceTypes.ts';
 
-export const WORKSPACE_SCOPES = [
-  'https://www.googleapis.com/auth/drive',
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/documents',
-  'https://www.googleapis.com/auth/gmail.send',
-] as const;
+export { WORKSPACE_SCOPES };
+
 
 const workspaceProvider = new GoogleAuthProvider();
 for (const scope of WORKSPACE_SCOPES) {
@@ -86,8 +83,8 @@ export function subscribeWorkspaceAuth(
   };
 }
 
-// Clear cached Workspace token whenever Firebase Auth signs out
-onAuthStateChanged(auth, (user: User | null) => {
+// Clear cached Workspace token whenever secondary Workspace Auth signs out
+onAuthStateChanged(workspaceAuth, (user: User | null) => {
   if (!user && !isWorkspaceSigningIn) {
     if (cachedWorkspaceToken || cachedWorkspaceEmail) {
       clearWorkspaceAccessToken();
@@ -102,15 +99,17 @@ export async function connectGoogleWorkspacePopup(): Promise<{
 }> {
   isWorkspaceSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, workspaceProvider);
+    const result = await signInWithPopup(workspaceAuth, workspaceProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
+    const rawAccessToken =
+      typeof credential?.accessToken === 'string' ? credential.accessToken.trim() : '';
+    if (!rawAccessToken || rawAccessToken === 'null' || rawAccessToken === 'undefined') {
       throw new Error(
-        'Token akses Google Workspace tidak diterima dari proses autentikasi. Pastikan izin Drive, Sheets, Docs, dan Gmail disetujui pada jendela Google.',
+        'Token akses Google Workspace tidak diterima dari proses autentikasi. Pastikan izin Drive, Sheets, dan Docs disetujui pada jendela Google.',
       );
     }
 
-    cachedWorkspaceToken = credential.accessToken;
+    cachedWorkspaceToken = rawAccessToken;
     cachedWorkspaceEmail = result.user.email || 'akun-google@sekolah';
     cachedWorkspaceName = result.user.displayName || cachedWorkspaceEmail;
     // Standard Google OAuth access tokens are valid ~55 minutes
@@ -127,13 +126,13 @@ export async function connectGoogleWorkspacePopup(): Promise<{
   }
 }
 
-export async function disconnectGoogleWorkspaceSession(signOutFirebase: boolean) {
+export async function disconnectGoogleWorkspaceSession(signOutWorkspace = true) {
   clearWorkspaceAccessToken();
-  if (signOutFirebase) {
+  if (signOutWorkspace) {
     try {
-      await signOut(auth);
+      await signOut(workspaceAuth);
     } catch {
-      // ignore if user was authenticated via local spmb.* credentials
+      // ignore if secondary workspace auth has no active user
     }
   }
 }

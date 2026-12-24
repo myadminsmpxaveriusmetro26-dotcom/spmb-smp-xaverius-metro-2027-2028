@@ -12,7 +12,6 @@ import {
 import type { FeeConfig, PaymentAllocationItem } from '../lib/finance.ts';
 import type { TpaSyncSummary } from '../lib/tpa.ts';
 import type {
-  GmailTemplateConfig,
   GoogleDocsTemplateConfig,
   GoogleWorkspaceSettingsDto,
   WorkspaceSubfolderMap,
@@ -29,6 +28,7 @@ export interface UserPermissions {
   canManageUsers: boolean;
   canManageSettings: boolean;
   canBackupRestore: boolean;
+  canManageStamp?: boolean;
 }
 
 export const users = pgTable('users', {
@@ -117,6 +117,7 @@ export const applicants = pgTable(
 
     // E. Status Pendaftaran & Proses SPMB
     registrationMode: text('registration_mode').notNull().default('Pendaftaran Offline'),
+    registrationWave: text('registration_wave'),
     currentStatus: text('current_status').notNull().default('Menunggu Verifikasi'),
 
     // F. Status Pengembalian Berkas
@@ -327,6 +328,7 @@ export interface TpaAnnouncementSnapshotItem {
   birthDate?: string | null;
   address?: string | null;
   registrationPath?: string | null;
+  registrationWave?: string | null;
   score: number | null;
   rank?: number | null;
   passingScore: number;
@@ -444,7 +446,9 @@ export const googleWorkspaceSettings = pgTable('google_workspace_settings', {
     GoogleWorkspaceSettingsDto['sheetsLastSyncSummary']
   >(),
   docsTemplates: jsonb('docs_templates').$type<GoogleDocsTemplateConfig[] | null>(),
-  gmailTemplates: jsonb('gmail_templates').$type<GmailTemplateConfig[] | null>(),
+  gmailTemplates: jsonb('gmail_templates').$type<
+    Array<{ category: string; label: string; subject: string; body: string }> | null
+  >(),
   gmailSenderName: text('gmail_sender_name')
     .notNull()
     .default('Panitia SPMB SMP Xaverius Metro'),
@@ -474,6 +478,74 @@ export const applicantWorkspaceEmails = pgTable('applicant_workspace_emails', {
   applicantId: integer('applicant_id').primaryKey(),
   email: text('email').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const googleWorkspaceOauthTokens = pgTable('google_workspace_oauth_tokens', {
+  id: serial('id').primaryKey(),
+  provider: text('provider').notNull().unique().default('google'),
+  connectedEmail: text('connected_email'),
+  connectedName: text('connected_name'),
+  encryptedRefreshToken: text('encrypted_refresh_token'),
+  encryptedAccessToken: text('encrypted_access_token'),
+  accessTokenExpiresAt: timestamp('access_token_expires_at'),
+  tokenScopes: jsonb('token_scopes').$type<string[]>().notNull().default([]),
+  tokenStatus: text('token_status').notNull().default('DISCONNECTED'),
+  tokenErrorMessage: text('token_error_message'),
+  connectedByUserId: integer('connected_by_user_id'),
+  connectedByName: text('connected_by_name'),
+  lastRefreshedAt: timestamp('last_refreshed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const applicantDriveDocumentLinks = pgTable('applicant_drive_document_links', {
+  id: serial('id').primaryKey(),
+  applicantId: integer('applicant_id')
+    .references(() => applicants.id, { onDelete: 'cascade' })
+    .notNull(),
+  registrationNumber: text('registration_number').notNull(),
+  documentType: text('document_type').notNull(),
+  sourceFileName: text('source_file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  fileSize: integer('file_size').notNull().default(0),
+  contentSha256: text('content_sha256').notNull(),
+  driveFileId: text('drive_file_id').notNull(),
+  driveFileName: text('drive_file_name').notNull(),
+  driveFolderId: text('drive_folder_id').notNull(),
+  driveFolderName: text('drive_folder_name').notNull(),
+  driveWebViewLink: text('drive_web_view_link'),
+  status: text('status').notNull().default('ACTIVE'),
+  supersededByDriveFileId: text('superseded_by_drive_file_id'),
+  errorMessage: text('error_message'),
+  uploadedById: integer('uploaded_by_id').references(() => users.id, { onDelete: 'set null' }),
+  uploadedByName: text('uploaded_by_name'),
+  uploadedAt: timestamp('uploaded_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const applicantPaymentDriveArchives = pgTable('applicant_payment_drive_archives', {
+  id: serial('id').primaryKey(),
+  applicantId: integer('applicant_id')
+    .references(() => applicants.id, { onDelete: 'cascade' })
+    .notNull(),
+  registrationNumber: text('registration_number').notNull(),
+  applicantName: text('applicant_name').notNull(),
+  docKind: text('doc_kind').notNull(),
+  versionNumber: integer('version_number').notNull().default(1),
+  isLatest: boolean('is_latest').notNull().default(true),
+  documentDate: text('document_date').notNull(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull().default('application/pdf'),
+  fileSize: integer('file_size').notNull().default(0),
+  contentSha256: text('content_sha256').notNull(),
+  driveFileId: text('drive_file_id').notNull(),
+  driveFolderId: text('drive_folder_id').notNull(),
+  driveFolderName: text('drive_folder_name').notNull(),
+  driveWebViewLink: text('drive_web_view_link'),
+  billingSnapshotSummary: jsonb('billing_snapshot_summary').$type<Record<string, unknown> | null>(),
+  uploadedById: integer('uploaded_by_id').references(() => users.id, { onDelete: 'set null' }),
+  uploadedByName: text('uploaded_by_name'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 // Relations

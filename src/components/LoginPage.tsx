@@ -1,28 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import {
   ArrowRight,
   Award,
-  CalendarRange,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
   ChevronRight,
   ClipboardList,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCheck2,
   GraduationCap,
   KeyRound,
+  Laptop,
   Loader2,
   Lock,
+  Mail,
   MapPin,
+  Menu,
+  Monitor,
   Moon,
   Phone,
-  Printer,
-  Search,
+  Share,
   ShieldCheck,
+  Smartphone,
   Sun,
   User,
-  Users,
   X,
 } from 'lucide-react';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
@@ -33,9 +39,10 @@ import {
   type PublicBranding,
 } from '../lib/api.ts';
 import { SchoolLogo } from './SchoolLogo.tsx';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { StudentTpaPortalModal } from './StudentTpaPortalModal.tsx';
+import { PublicAdmissionStatusModal } from './PublicAdmissionStatusModal.tsx';
 import { useMobileBackGuard } from '../hooks/useMobileBackGuard.ts';
+import { usePWAInstall, type PwaDeviceType } from '../hooks/usePWAInstall.ts';
 
 interface LoginPageProps {
   branding: PublicBranding;
@@ -49,27 +56,10 @@ interface LoginPageProps {
   ) => void;
 }
 
-interface PublicAdmissionStatusResponse {
-  registrationNumber: string;
-  fullName: string;
-  originSchoolName: string;
-  academicYearCode: string;
-  academicYearName: string;
-  registrationPath: string;
-  currentStatus: string;
-  fileReturnStatus: string;
-  interviewStatus: string;
-  interviewDate: string | null;
-  interviewTime: string | null;
-  interviewNotes: string | null;
-  tpaAttendanceStatus: string;
-  publishedTpaResult: {
-    announcementNumber: string;
-    announcementDate: string;
-    resultStatus: string;
-    score: number | null;
-  } | null;
-}
+const SCHOOL_HERO_IMAGE =
+  '/assets/aistudio/850d65bc-0034-495e-b5af-c76c64664258_05ea9568.jpg';
+
+const OFFICIAL_REGISTRATION_URL = 'https://smpxaveriusmetro.sch.id/spmb-2027/';
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   branding,
@@ -86,11 +76,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [backupDownloading, setBackupDownloading] = useState(false);
-  const [backupDownloadedInfo, setBackupDownloadedInfo] = useState<{
-    fileName: string;
-    sizeBytes: number;
-  } | null>(null);
 
   const [setupFullName, setSetupFullName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
@@ -103,19 +88,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
 
+  // Header & PWA Install Menu state
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [installMenuOpen, setInstallMenuOpen] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const installDropdownRef = useRef<HTMLDivElement>(null);
+
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    deviceType,
+    browserLabel,
+    install,
+  } = usePWAInstall();
+  const [activeInstallTab, setActiveInstallTab] = useState<PwaDeviceType>(deviceType);
+
   // Student Access Portal modals
   const [tpaPortalOpen, setTpaPortalOpen] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
 
-  // Public Admission Status lookup state
-  const [statusRegInput, setStatusRegInput] = useState('');
-  const [statusLoading, setStatusLoading] = useState(false);
-  const [statusError, setStatusError] = useState<string | null>(null);
-  const [statusResult, setStatusResult] =
-    useState<PublicAdmissionStatusResponse | null>(null);
-
   useMobileBackGuard(forgotOpen, () => setForgotOpen(false), 300);
-  useMobileBackGuard(statusModalOpen, () => setStatusModalOpen(false), 300);
+  useMobileBackGuard(installGuideOpen, () => setInstallGuideOpen(false), 300);
 
   useEffect(() => {
     let active = true;
@@ -133,6 +127,89 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        installDropdownRef.current &&
+        !installDropdownRef.current.contains(event.target as Node)
+      ) {
+        setInstallMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setInstallMenuOpen(false);
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  const scrollToSection = (sectionId: string) => {
+    setMobileMenuOpen(false);
+    setInstallMenuOpen(false);
+    if (sectionId === 'home-top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const target = document.getElementById(sectionId);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleInstallNow = async () => {
+    setInstallMenuOpen(false);
+
+    if (isInstalled) {
+      onToast(
+        'info',
+        'Aplikasi Sudah Terpasang',
+        'Aplikasi SPMB SMP Xaverius Metro sudah terinstal di perangkat Anda.',
+      );
+      return;
+    }
+
+    if (isInstallable) {
+      const outcome = await install();
+      if (outcome === 'accepted') {
+        onToast(
+          'success',
+          'Aplikasi Berhasil Diinstal',
+          `${branding.appName} kini tersedia langsung di layar utama perangkat Anda.`,
+        );
+      } else if (outcome === 'dismissed') {
+        onToast(
+          'info',
+          'Instalasi Dibatalkan',
+          'Anda dapat memasang aplikasi kapan saja melalui menu INSTALL APLIKASI.',
+        );
+      }
+      return;
+    }
+
+    setActiveInstallTab(deviceType);
+    setInstallGuideOpen(true);
+    if (isIOS) {
+      onToast(
+        'info',
+        'Instalasi di iPhone / iOS (Safari)',
+        'Ketuk tombol Bagikan (Share) lalu pilih Tambah ke Layar Utama (Add to Home Screen).',
+      );
+    }
+  };
+
+  const handleOpenInstallGuide = () => {
+    setInstallMenuOpen(false);
+    setActiveInstallTab(deviceType);
+    setInstallGuideOpen(true);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -208,74 +285,36 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       onLoginSuccess(data.user);
     } catch (err) {
       setAuthToken(null);
-      onToast(
-        'error',
-        'Autentikasi Google Gagal',
-        err instanceof Error ? err.message : 'Tidak dapat menyelesaikan login Google.',
-      );
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      let message =
+        err instanceof Error ? err.message : 'Tidak dapat menyelesaikan login Google.';
+      if (code === 'auth/unauthorized-domain') {
+        message =
+          'Domain aplikasi belum diizinkan di Firebase Authentication (Authorized domains). Hubungi Administrator untuk menambahkan domain situs ini.';
+      } else if (code === 'auth/popup-blocked') {
+        message =
+          'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba kembali.';
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        message = 'Jendela login Google ditutup sebelum selesai. Silakan coba kembali.';
+      } else if (code === 'auth/network-request-failed') {
+        message =
+          'Koneksi jaringan terganggu saat menghubungi layanan login Google. Periksa internet Anda lalu coba lagi.';
+      } else if (code === 'auth/account-exists-with-different-credential') {
+        message =
+          'Email ini sudah terdaftar menggunakan metode masuk lain. Masuk dengan metode sebelumnya terlebih dahulu.';
+      } else if (code === 'auth/operation-not-allowed') {
+        message =
+          'Metode login Google belum diaktifkan pada proyek Firebase. Hubungi Administrator.';
+      }
+      onToast('error', 'Autentikasi Google Gagal', message);
     } finally {
       setGoogleLoading(false);
-    }
-  };
-
-  const handleDownloadBackupCopy = async () => {
-    setBackupDownloading(true);
-    try {
-      let idToken: string | null = null;
-      const currentUser = auth.currentUser;
-      if (
-        currentUser &&
-        currentUser.email?.toLowerCase() === 'thomasanggian94@gmail.com'
-      ) {
-        idToken = await currentUser.getIdToken(true);
-      } else {
-        const cred = await signInWithPopup(auth, googleAuthProvider);
-        idToken = await cred.user.getIdToken(true);
-      }
-
-      const response = await fetch('/api/recovery/download-backup', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-        },
-      });
-
-      if (!response.ok) {
-        let message = 'Gagal mengunduh salinan backup.';
-        try {
-          const payload = (await response.json()) as { error?: string };
-          if (payload.error) message = payload.error;
-        } catch {
-          // ignore non-json error body
-        }
-        throw new Error(message);
-      }
-
-      const blob = await response.blob();
-      const fileName = 'spmb-backup-before-master-upgrade-copy.json';
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-
-      setBackupDownloadedInfo({ fileName, sizeBytes: blob.size });
-      onToast(
-        'success',
-        'Salinan Backup Diunduh',
-        `${fileName} (${blob.size.toLocaleString('id-ID')} byte) berhasil diunduh ke perangkat Anda.`,
-      );
-    } catch (err) {
-      onToast(
-        'error',
-        'Gagal Mengunduh Backup',
-        err instanceof Error ? err.message : 'Verifikasi Google diperlukan untuk mengunduh backup.',
-      );
-    } finally {
-      setBackupDownloading(false);
     }
   };
 
@@ -304,584 +343,799 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   };
 
-  const handleStatusLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = statusRegInput.trim();
-    if (!trimmed) {
-      onToast(
-        'warning',
-        'Nomor Pendaftaran Kosong',
-        'Masukkan Nomor Pendaftaran Anda untuk memeriksa status.',
-      );
-      return;
-    }
-    setStatusLoading(true);
-    setStatusError(null);
-    try {
-      const data = await apiFetch<PublicAdmissionStatusResponse>(
-        '/api/public/admission-status',
-        {
-          method: 'POST',
-          body: JSON.stringify({ registrationNumber: trimmed }),
-        },
-      );
-      setStatusResult(data);
-    } catch (err) {
-      setStatusResult(null);
-      setStatusError(
-        err instanceof Error
-          ? err.message
-          : 'Nomor pendaftaran tidak ditemukan dalam data SPMB.',
-      );
-    } finally {
-      setStatusLoading(false);
-    }
-  };
+  const detectedDeviceLabel =
+    deviceType === 'ios'
+      ? 'iPhone / iPad (iOS)'
+      : deviceType === 'android'
+        ? 'HP / Tablet Android'
+        : 'Laptop / Komputer Desktop';
+
+  const navItems = [
+    { id: 'home-top', label: 'Home' },
+    { id: 'informasi-spmb', label: 'Informasi SPMB' },
+    { id: 'panduan', label: 'Panduan' },
+    { id: 'kontak', label: 'Kontak' },
+  ];
 
   return (
-    <div className="min-h-screen bg-[#F4F7FC] dark:bg-[#081226] flex flex-col lg:flex-row">
-      {/* Left Architectural Institutional Showcase - Navy/Royal Blue & Gold Accents */}
-      <div className="relative hidden lg:flex lg:w-[54%] xl:w-[56%] flex-col justify-between overflow-hidden bg-[#102A56] px-10 py-8 xl:px-12 xl:py-10 text-white">
-        <img
-          src="/src/assets/images/school_campus_editorial_1795609902798.jpg"
-          alt="Lingkungan Sekolah SMP Xaverius Metro"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full object-cover object-right opacity-15 mix-blend-luminosity"
-        />
-        <div className="absolute inset-0 bg-gradient-to-br from-[#102A56]/95 via-[#173B7A]/92 to-[#0B1E40]/98" />
-        <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-[#2563EB]/25 blur-3xl" />
-        <div className="pointer-events-none absolute -left-24 bottom-16 h-72 w-72 rounded-full bg-amber-400/10 blur-3xl" />
-        <svg
-          className="pointer-events-none absolute right-0 top-0 h-64 w-64 text-amber-400/25"
-          viewBox="0 0 200 200"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path d="M40 0 C120 30 170 80 200 160" stroke="currentColor" strokeWidth="2.5" />
-        </svg>
-
-        {/* Top Branding */}
-        <div className="relative z-10 flex items-center gap-4">
-          <div className="rounded-2xl bg-white/10 p-1.5 ring-1 ring-white/20 backdrop-blur-xs">
+    <div id="home-top" className="min-h-screen flex flex-col bg-[#F4F7FC] text-slate-900 dark:bg-[#081226] dark:text-slate-100">
+      {/* Header / Top Bar */}
+      <header className="sticky top-0 z-40 bg-[#102A56] text-white shadow-md border-b border-white/10">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+          {/* Left: Official School Logo + School Name + Philosophy */}
+          <button
+            type="button"
+            onClick={() => scrollToSection('home-top')}
+            className="flex items-center gap-3 text-left min-w-0"
+          >
             <SchoolLogo
               logoData={branding.logoData}
               schoolName={branding.schoolName}
-              sizeClass="h-14 w-14"
+              sizeClass="h-10 w-10 sm:h-11 sm:w-11"
             />
-          </div>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-slate-200">
-              {branding.schoolName}
-            </p>
-            <h1 className="text-xl xl:text-2xl font-bold tracking-tight text-white">
-              {branding.appName}
-            </h1>
-            <p className="text-xs font-semibold text-[#FACC15]">
-              {branding.tagline}
-            </p>
-          </div>
-        </div>
-
-        {/* Center Hero Headline + Artwork */}
-        <div className="relative z-10 my-auto py-6 space-y-5 max-w-2xl">
-          <div className="h-0.5 w-16 bg-gradient-to-r from-[#FACC15] to-transparent" />
-          <h2 className="text-3xl xl:text-[38px] font-bold leading-[1.15] tracking-tight text-white [text-wrap:balance]">
-            Administrasi Penerimaan Murid Baru yang Terstruktur,{' '}
-            <span className="text-[#FACC15]">Akurat</span>, dan{' '}
-            <span className="text-[#FACC15]">Berkelanjutan.</span>
-          </h2>
-          <p className="max-w-xl text-sm leading-relaxed text-slate-200/90">
-            Pantau alur pendaftaran Online dan Offline, pengembalian berkas, jadwal wawancara, konfirmasi pembayaran awal, hingga pelaksanaan TPA dalam satu portal terpadu.
-          </p>
-
-          {/* Academic Portal Artwork */}
-          <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#0B1E40]/50 shadow-2xl">
-            <img
-              src="/src/assets/images/spmb_students_hero_1795854609550.jpg"
-              alt="Calon Murid SMP Xaverius Metro dalam Portal Pendidikan Modern"
-              className="h-44 xl:h-52 w-full object-cover object-center"
-            />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B1E40]/85 via-transparent to-transparent" />
-            <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-[11px] font-medium text-blue-100">
-              <span className="inline-flex items-center gap-1.5">
-                <GraduationCap className="h-4 w-4 text-[#FACC15]" />
-                <span>Portal Resmi SPMB & Seleksi Tes Potensi Akademik</span>
+            <div className="min-w-0">
+              <span className="block truncate text-sm sm:text-base font-bold tracking-wide text-white uppercase">
+                SMP XAVERIUS METRO
               </span>
-              <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 font-semibold text-[#FDE68A]">
-                Terintegrasi
+              <span className="block truncate text-[10px] sm:text-xs font-normal text-white/90">
+                Kreatif, Edukatif, Religius, Elaboratif, dan Nasionalis
               </span>
             </div>
-          </div>
+          </button>
 
-          {/* 3-Column Feature Strip */}
-          <div className="grid grid-cols-3 gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-4 backdrop-blur-xs">
-            <div className="flex items-start gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/10 text-[#FACC15]">
-                <CalendarRange className="h-4 w-4" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-white">Multi-Tahun</p>
-                <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
-                  Arsip aman lintas angkatan
-                </p>
-              </div>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/10 text-[#FACC15]">
-                <Users className="h-4 w-4" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-white">Tracking Terpadu</p>
-                <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
-                  Berkas, wawancara & pembayaran
-                </p>
-              </div>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/10 text-[#FACC15]">
-                <Printer className="h-4 w-4" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-white">Siap Cetak</p>
-                <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
-                  Ekspor Excel, PDF & Formulir
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
+          {/* Center: Navigation Links */}
+          <nav
+            aria-label="Navigasi Utama"
+            className="hidden lg:flex items-center gap-1"
+          >
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => scrollToSection(item.id)}
+                className="whitespace-nowrap shrink-0 rounded-lg px-3.5 py-2 text-sm font-medium text-white/90 transition-colors hover:bg-white/10 hover:text-[#FACC15]"
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
 
-        {/* Footer School Address & Phone */}
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 border-t border-white/15 pt-4 text-xs text-slate-200/90">
-          <span className="inline-flex items-center gap-2">
-            <MapPin className="h-4 w-4 shrink-0 text-[#FACC15]" />
-            <span>{branding.address}</span>
-          </span>
-          <span className="inline-flex items-center gap-2 font-mono">
-            <Phone className="h-4 w-4 shrink-0 text-[#FACC15]" />
-            <span>{branding.phone}</span>
-          </span>
-        </div>
-      </div>
+          {/* Right: Yellow/Gold INSTALL APLIKASI Dropdown + Mobile Menu Trigger */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative" ref={installDropdownRef}>
+              <button
+                type="button"
+                onClick={() => setInstallMenuOpen((prev) => !prev)}
+                aria-expanded={installMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex min-h-[40px] items-center gap-1.5 sm:gap-2 rounded-xl bg-[#FACC15] px-3 py-2 sm:px-4 text-xs sm:text-sm font-bold text-[#102A56] shadow-sm transition-colors hover:bg-[#FDE047] whitespace-nowrap shrink-0"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                <span>INSTALL APLIKASI</span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 transition-transform ${
+                    installMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-      {/* Right Authentication & Student Portal Panel */}
-      <div className="flex flex-1 flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
-        {/* Top Bar */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 lg:hidden">
-            <SchoolLogo
-              logoData={branding.logoData}
-              schoolName={branding.schoolName}
-              sizeClass="h-10 w-10"
-            />
-            <div>
-              <p className="text-[11px] font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                {branding.schoolName}
-              </p>
-              <p className="text-sm font-bold text-[#102A56] dark:text-slate-100">
-                {branding.appName}
-              </p>
+              {installMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-72 sm:w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 text-slate-800 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleInstallNow();
+                    }}
+                    className="flex w-full items-start gap-3 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-[#EFF6FF] dark:hover:bg-slate-800"
+                  >
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#102A56] text-[#FACC15]">
+                      {isInstalled ? (
+                        <CheckCircle2 className="h-4 w-4" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold tracking-wide text-[#102A56] dark:text-white">
+                        A. INSTALL SEKARANG
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        {isInstalled
+                          ? 'Aplikasi sudah terinstal di perangkat ini.'
+                          : isInstallable
+                            ? 'Pasang langsung sebagai aplikasi di perangkat Anda.'
+                            : isIOS
+                              ? 'Buka panduan Share & Tambah ke Layar Utama Safari.'
+                              : 'Pasang cepat di HP Android, iPhone, atau Laptop.'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleOpenInstallGuide}
+                    className="flex w-full items-start gap-3 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-amber-50/80 dark:hover:bg-slate-800"
+                  >
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                      <BookOpen className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold tracking-wide text-[#102A56] dark:text-white">
+                        B. PANDUAN INSTALL APLIKASI
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        Langkah lengkap instalasi untuk Android, Laptop, dan iPhone.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              )}
             </div>
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            <PWAInstallButton compact />
+
             <button
               type="button"
-              onClick={onToggleDarkMode}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-[#102A56] hover:bg-[#DBEAFE]/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              aria-label="Ubah mode tampilan"
-              title={darkMode ? 'Beralih ke Light Mode' : 'Beralih ke Dark Mode'}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+              aria-expanded={mobileMenuOpen}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 lg:hidden"
             >
-              {darkMode ? <Sun className="h-4 w-4 text-[#60A5FA]" /> : <Moon className="h-4 w-4" />}
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile Compact Branded Summary Card */}
-        <div className="mt-4 overflow-hidden rounded-2xl bg-gradient-to-r from-[#102A56] via-[#173B7A] to-[#0B1E40] p-4 text-white shadow-sm lg:hidden">
-          <div className="flex items-center gap-3">
-            <img
-              src="/src/assets/images/spmb_students_hero_1795854609550.jpg"
-              alt="SPMB SMP Xaverius Metro"
-              className="h-16 w-20 shrink-0 rounded-xl object-cover border border-white/20"
-            />
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#FACC15]">{branding.tagline}</p>
-              <p className="mt-0.5 text-sm font-bold leading-snug">
-                Portal Administrasi & Tes Potensi Akademik (TPA) SPMB
-              </p>
+        {/* Mobile Navigation Strip */}
+        {mobileMenuOpen && (
+          <nav
+            aria-label="Navigasi Seluler"
+            className="border-t border-white/10 bg-[#0B1E40] px-4 py-3 lg:hidden"
+          >
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-2">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => scrollToSection(item.id)}
+                  className="rounded-xl bg-white/10 px-3.5 py-2.5 text-left text-xs font-medium text-white transition-colors hover:bg-white/20 hover:text-[#FACC15]"
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
+          </nav>
+        )}
+      </header>
+
+      {/* Hero Section with Real School Building & Garden Photo */}
+      <section className="relative overflow-hidden bg-[#102A56] text-white">
+        <img
+          src={SCHOOL_HERO_IMAGE}
+          alt="Gedung sekolah dan taman SMP Xaverius Metro"
+          className="absolute inset-0 h-full w-full object-cover object-center"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#091A38]/88 via-[#102A56]/72 to-[#0A1E42]/50" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#091A38]/80 via-transparent to-[#091A38]/35" />
+
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-10 pb-16 sm:px-6 sm:pt-14 sm:pb-24 lg:px-8 lg:pt-16 lg:pb-24">
+          <div className="max-w-3xl">
+            <div className="mb-4 h-1 w-16 rounded-full bg-[#FACC15]" />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-bold tracking-[0.14em] text-[#FACC15] uppercase">
+              <span>SPMB SMP XAVERIUS METRO</span>
+              <span aria-hidden="true" className="text-white/50">•</span>
+              <span>TAHUN AJARAN 2027/2028</span>
+            </div>
+
+            <p className="mt-4 text-xs sm:text-sm font-semibold uppercase tracking-[0.18em] text-blue-100">
+              SELAMAT DATANG DI
+            </p>
+            <h1 className="mt-1 text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] drop-shadow-xs">
+              SMP XAVERIUS METRO
+            </h1>
+            <p className="mt-4 max-w-2xl text-sm sm:text-lg font-medium leading-relaxed text-slate-100">
+              &ldquo;Bersama Membangun Generasi Unggul untuk Masa Depan yang Lebih Baik&rdquo;
+            </p>
           </div>
         </div>
+      </section>
 
-        {/* Center Cards Column */}
-        <div className="mx-auto my-5 lg:my-auto w-full max-w-md space-y-4">
-          {/* Card 1: LOGIN ADMINISTRATOR */}
-          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 sm:p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center gap-3.5 border-b border-slate-100 pb-4 dark:border-slate-800">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] dark:border-blue-900 dark:bg-blue-950/60 dark:text-[#60A5FA]">
-                <ShieldCheck className="h-6 w-6" />
-              </div>
-              <div>
-                <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#102A56] dark:text-slate-100">
-                  {needsAdminSetup
-                    ? 'AKTIVASI ADMINISTRATOR AWAL'
-                    : 'LOGIN ADMINISTRATOR'}
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {needsAdminSetup
-                    ? 'Pengaturan akun utama pengelola SPMB'
-                    : 'Masuk untuk mengelola sistem SPMB'}
-                </p>
-              </div>
-            </div>
-
-            {checkingStatus ? (
-              <div className="flex flex-col items-center justify-center py-10 text-slate-500">
-                <Loader2 className="h-7 w-7 animate-spin text-[#2563EB] dark:text-[#60A5FA]" />
-                <p className="mt-3 text-sm">Memeriksa kesiapan sistem...</p>
-              </div>
-            ) : needsAdminSetup ? (
-              <form onSubmit={handleBootstrapAdmin} className="mt-5 space-y-3.5">
-                <div className="rounded-xl border border-[#DBEAFE] bg-[#DBEAFE]/40 p-3 text-xs text-[#102A56] dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
-                  <p className="font-semibold">Pengaturan Pertama Kali</p>
-                  <p className="mt-0.5 leading-relaxed">
-                    Belum ada akun Administrator terdaftar. Buat akun Administrator utama atau masuk langsung dengan Akun Google sekolah Anda.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Nama Lengkap Administrator
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={setupFullName}
-                    onChange={(e) => setSetupFullName(e.target.value)}
-                    placeholder="Contoh: Thomas Anggian"
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Email Sekolah / Pribadi
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={setupEmail}
-                    onChange={(e) => setSetupEmail(e.target.value)}
-                    placeholder="admin@smpxaveriusmetro.sch.id"
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Username Login
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={setupUsername}
-                    onChange={(e) => setSetupUsername(e.target.value)}
-                    placeholder="admin"
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Password (Minimal 6 Karakter)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      value={setupPassword}
-                      onChange={(e) => setSetupPassword(e.target.value)}
-                      placeholder="Buat password yang kuat"
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 pr-11 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                      aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
+      {/* Main Content */}
+      <main className="flex-1">
+        {/* Two-Column Portal & Admin Login Section */}
+        <section
+          aria-label="Akses Calon Siswa dan Login Administrator"
+          className="relative z-20 mx-auto -mt-8 sm:-mt-12 max-w-7xl px-4 sm:px-6 lg:px-8"
+        >
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+            {/* Left/Main Panel: AKSES CALON SISWA */}
+            <div className="lg:col-span-7 xl:col-span-8 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
+              <div className="bg-gradient-to-r from-[#102A56] via-[#173B7A] to-[#2563EB] px-5 py-4 sm:px-6 sm:py-5 text-white">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#FACC15] ring-1 ring-white/20">
+                      <GraduationCap className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <h2 className="text-base sm:text-lg font-extrabold tracking-wide text-white">
+                        AKSES CALON SISWA
+                      </h2>
+                      <p className="text-xs text-blue-100">
+                        Pilih layanan resmi SPMB SMP Xaverius Metro TA 2027/2028
+                      </p>
+                    </div>
                   </div>
                 </div>
+              </div>
 
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] py-2.5 text-sm font-semibold text-white shadow-xs hover:opacity-95 disabled:opacity-60 transition-opacity"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-4 w-4 text-[#DBEAFE]" />
-                  )}
-                  <span>Aktifkan & Masuk sebagai Administrator</span>
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleLogin} className="mt-4 space-y-3.5">
-                <div>
-                  <label
-                    htmlFor="login-username"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              <div className="p-5 sm:p-6">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {/* Card 1: Pendaftaran SPMB */}
+                  <a
+                    href={OFFICIAL_REGISTRATION_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#2563EB] hover:shadow-md dark:border-slate-700 dark:bg-slate-800/80 dark:hover:border-blue-500"
                   >
-                    Username atau Email
-                  </label>
-                  <div className="relative">
-                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="login-username"
-                      type="text"
-                      autoComplete="username"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Masukkan username atau email"
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/70 py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    />
-                  </div>
+                    <div>
+                      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#BFDBFE] transition-colors group-hover:bg-[#2563EB] group-hover:text-white dark:bg-blue-950/70 dark:text-blue-300 dark:ring-blue-900">
+                        <ClipboardList className="h-6 w-6" />
+                      </div>
+                      <h3 className="mt-4 text-base font-bold leading-snug text-[#102A56] dark:text-white">
+                        Pendaftaran SPMB
+                      </h3>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        Portal resmi pendaftaran murid baru SMP Xaverius Metro.
+                      </p>
+                    </div>
+                    <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-bold text-[#2563EB] dark:border-slate-700 dark:text-blue-400">
+                      <span>Daftar Sekarang</span>
+                      <ExternalLink className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                    </div>
+                  </a>
+
+                  {/* Card 2: Tes Potensi Akademik (TPA) */}
+                  <button
+                    type="button"
+                    onClick={() => setTpaPortalOpen(true)}
+                    className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#F59E0B] hover:shadow-md dark:border-slate-700 dark:bg-slate-800/80 dark:hover:border-amber-400"
+                  >
+                    <div>
+                      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-amber-200 transition-colors group-hover:bg-[#FACC15] group-hover:text-[#102A56] dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900">
+                        <Award className="h-6 w-6" />
+                      </div>
+                      <h3 className="mt-4 text-base font-bold leading-snug text-[#102A56] dark:text-white">
+                        Tes Potensi Akademik (TPA)
+                      </h3>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        Kerjakan tes menggunakan nomor pendaftaran SPMB.
+                      </p>
+                    </div>
+                    <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-bold text-amber-700 dark:border-slate-700 dark:text-amber-300">
+                      <span>Buka Portal TPA</span>
+                      <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                    </div>
+                  </button>
+
+                  {/* Card 3: Lihat Informasi Hasil / Status SPMB */}
+                  <button
+                    type="button"
+                    onClick={() => setStatusModalOpen(true)}
+                    className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#102A56] hover:shadow-md dark:border-slate-700 dark:bg-slate-800/80 dark:hover:border-blue-400"
+                  >
+                    <div>
+                      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-[#102A56] ring-1 ring-slate-200 transition-colors group-hover:bg-[#102A56] group-hover:text-[#FACC15] dark:bg-slate-700 dark:text-blue-200 dark:ring-slate-600">
+                        <FileCheck2 className="h-6 w-6" />
+                      </div>
+                      <h3 className="mt-4 text-base font-bold leading-snug text-[#102A56] dark:text-white">
+                        Lihat Informasi Hasil / Status SPMB
+                      </h3>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        Cek status berkas, wawancara, dan pengumuman resmi TPA.
+                      </p>
+                    </div>
+                    <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-bold text-[#102A56] dark:border-slate-700 dark:text-blue-300">
+                      <span>Periksa Status</span>
+                      <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                    </div>
+                  </button>
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label
-                      htmlFor="login-password"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                    >
-                      Password
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgotMessage(null);
-                        setForgotOpen(true);
-                      }}
-                      className="text-xs font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
-                    >
-                      Lupa Password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Masukkan password"
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/70 py-2.5 pl-10 pr-11 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                      aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#1D4ED8] py-2.5 text-sm font-semibold text-white shadow-xs hover:opacity-95 disabled:opacity-60 transition-opacity"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ArrowRight className="h-4 w-4 text-[#DBEAFE]" />
-                  )}
-                  <span>Login ke Sistem</span>
-                </button>
-              </form>
-            )}
-
-            {!checkingStatus && (
-              <div className="mt-4">
-                <div className="relative flex items-center py-1.5">
-                  <div className="flex-grow border-t border-[#E2E8F0] dark:border-slate-800" />
-                  <span className="mx-3 shrink text-xs text-slate-400">atau masuk dengan</span>
-                  <div className="flex-grow border-t border-[#E2E8F0] dark:border-slate-800" />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={googleLoading}
-                  onClick={handleGoogleLogin}
-                  className="mt-1.5 flex w-full items-center justify-center gap-2.5 rounded-xl border border-[#E2E8F0] bg-white py-2.5 text-sm font-semibold text-[#102A56] hover:bg-[#EFF6FF] disabled:opacity-60 transition-colors dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  {googleLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <svg className="h-4 w-4" viewBox="0 0 24 24">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
-                  )}
-                  <span>Masuk dengan Akun Google</span>
-                </button>
-
-                <div className="mt-3.5 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 dark:border-amber-900/50 dark:bg-amber-950/30">
-                  <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
-                    Pengamanan Salinan Backup Data SPMB
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-300/90">
-                    Unduh salinan identik <span className="font-mono font-medium">spmb-backup-before-master-upgrade-copy.json</span> (verifikasi akun Google pemilik). File asli di server tetap utuh.
+                {/* Helpful Applicant Quick Bar */}
+                <div className="mt-5 flex flex-col gap-3 rounded-xl border border-[#DBEAFE] bg-[#F8FAFC] p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-800/50">
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    Gunakan <strong className="text-[#102A56] dark:text-white">Nomor Pendaftaran SPMB</strong> Anda untuk mengikuti Tes Potensi Akademik dan memantau hasil seleksi.
                   </p>
                   <button
                     type="button"
-                    disabled={backupDownloading}
-                    onClick={handleDownloadBackupCopy}
-                    className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-950 shadow-2xs transition-colors hover:bg-amber-100/60 disabled:opacity-60 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-amber-950/60"
+                    onClick={() => scrollToSection('panduan')}
+                    className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:underline dark:text-blue-400"
                   >
-                    {backupDownloading ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Download className="h-4 w-4" />
-                    )}
-                    <span>
-                      {backupDownloading
-                        ? 'Memverifikasi & Menyiapkan Unduhan...'
-                        : 'Unduh Salinan Backup Data (.json)'}
-                    </span>
+                    <span>Lihat Panduan Alur</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
-                  {backupDownloadedInfo && (
-                    <p className="mt-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                      Tersimpan: {backupDownloadedInfo.fileName} ({backupDownloadedInfo.sizeBytes.toLocaleString('id-ID')} byte)
-                    </p>
-                  )}
                 </div>
               </div>
-            )}
+            </div>
+
+            {/* Right Panel: LOGIN ADMINISTRATOR */}
+            <div className="lg:col-span-5 xl:col-span-4 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6 dark:border-slate-800 dark:bg-slate-800/50">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#102A56] text-[#FACC15]">
+                      <ShieldCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold tracking-tight text-[#102A56] dark:text-slate-100">
+                        {needsAdminSetup
+                          ? 'AKTIVASI ADMINISTRATOR AWAL'
+                          : 'LOGIN ADMINISTRATOR'}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {needsAdminSetup
+                          ? 'Pengaturan akun utama pengelola SPMB'
+                          : 'Masuk untuk mengelola sistem SPMB'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleDarkMode}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-[#102A56] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    aria-label="Ubah mode tampilan"
+                    title={darkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+                  >
+                    {darkMode ? (
+                      <Sun className="h-4 w-4 text-[#FACC15]" />
+                    ) : (
+                      <Moon className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 sm:p-6">
+                {checkingStatus ? (
+                  <div className="flex flex-col items-center justify-center py-10 text-slate-500">
+                    <Loader2 className="h-7 w-7 animate-spin text-[#2563EB] dark:text-[#60A5FA]" />
+                    <p className="mt-3 text-sm">Memeriksa kesiapan sistem...</p>
+                  </div>
+                ) : needsAdminSetup ? (
+                  <form onSubmit={handleBootstrapAdmin} className="space-y-3.5">
+                    <div className="rounded-xl border border-[#DBEAFE] bg-[#DBEAFE]/40 p-3 text-xs text-[#102A56] dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
+                      <p className="font-semibold">Pengaturan Pertama Kali</p>
+                      <p className="mt-0.5 leading-relaxed">
+                        Belum ada akun Administrator terdaftar. Buat akun Administrator utama atau masuk langsung dengan Akun Google sekolah Anda.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Nama Lengkap Administrator
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={setupFullName}
+                        onChange={(e) => setSetupFullName(e.target.value)}
+                        placeholder="Nama lengkap administrator"
+                        className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Email Sekolah / Pribadi
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={setupEmail}
+                        onChange={(e) => setSetupEmail(e.target.value)}
+                        placeholder="admin@smpxaveriusmetro.sch.id"
+                        className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Username Login
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={setupUsername}
+                        onChange={(e) => setSetupUsername(e.target.value)}
+                        placeholder="admin"
+                        className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Password (Minimal 6 Karakter)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={setupPassword}
+                          onChange={(e) => setSetupPassword(e.target.value)}
+                          placeholder="Buat password yang kuat"
+                          className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 px-3.5 py-2.5 pr-11 text-sm text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] py-2.5 text-sm font-semibold text-white shadow-xs transition-opacity hover:opacity-95 disabled:opacity-60"
+                    >
+                      {submitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-4 w-4 text-[#FACC15]" />
+                      )}
+                      <span>Aktifkan & Masuk sebagai Administrator</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleLogin} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="login-username"
+                        className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Username atau Email
+                      </label>
+                      <div className="relative">
+                        <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          id="login-username"
+                          type="text"
+                          autoComplete="username"
+                          required
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder="Masukkan username atau email"
+                          className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/70 py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <label
+                          htmlFor="login-password"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          Password
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotMessage(null);
+                            setForgotOpen(true);
+                          }}
+                          className="text-xs font-semibold text-[#2563EB] hover:underline dark:text-[#60A5FA]"
+                        >
+                          Lupa Password?
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          id="login-password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Masukkan password"
+                          className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/70 py-2.5 pl-10 pr-11 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] py-2.5 text-sm font-semibold text-white shadow-xs transition-opacity hover:opacity-95 disabled:opacity-60"
+                    >
+                      {submitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ArrowRight className="h-4 w-4 text-[#FACC15]" />
+                      )}
+                      <span>Login ke Sistem</span>
+                    </button>
+                  </form>
+                )}
+
+                {!checkingStatus && (
+                  <div className="mt-4">
+                    <div className="relative flex items-center py-1.5">
+                      <div className="flex-grow border-t border-[#E2E8F0] dark:border-slate-800" />
+                      <span className="mx-3 shrink text-xs text-slate-400">atau masuk dengan</span>
+                      <div className="flex-grow border-t border-[#E2E8F0] dark:border-slate-800" />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={googleLoading}
+                      onClick={handleGoogleLogin}
+                      className="mt-1.5 flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#E2E8F0] bg-white py-2.5 text-sm font-semibold text-[#102A56] transition-colors hover:bg-[#EFF6FF] disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      {googleLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                          />
+                        </svg>
+                      )}
+                      <span>Masuk dengan Akun Google</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Informasi SPMB & Panduan & Kontak Sections */}
+        <section className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8 space-y-8">
+          {/* Informasi SPMB */}
+          <div
+            id="informasi-spmb"
+            className="scroll-mt-24 rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
+              <div className="lg:col-span-5">
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#2563EB] dark:text-blue-400">
+                  Informasi SPMB TA 2027/2028
+                </p>
+                <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-[#102A56] dark:text-white">
+                  Sistem Penerimaan Murid Baru SMP Xaverius Metro
+                </h2>
+                <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  SMP Xaverius Metro membuka penerimaan murid baru Tahun Ajaran 2027/2028 dengan alur seleksi terintegrasi mulai dari pendaftaran berkas, wawancara, hingga Tes Potensi Akademik (TPA).
+                </p>
+                <div className="mt-5">
+                  <a
+                    href={OFFICIAL_REGISTRATION_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#1D4ED8]"
+                  >
+                    <span>Menuju Portal Pendaftaran</span>
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                  <h3 className="text-sm font-bold text-[#102A56] dark:text-white">
+                    Persyaratan Umum Calon Murid
+                  </h3>
+                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    <li>1. Fotokopi Akta Kelahiran.</li>
+                    <li>2. Fotokopi Kartu Keluarga (KK).</li>
+                    <li>3. Fotokopi Ijazah atau Surat Keterangan Lulus (SKL).</li>
+                    <li>4. Fotokopi piagam/sertifikat prestasi (jika ada).</li>
+                  </ul>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                  <h3 className="text-sm font-bold text-[#102A56] dark:text-white">
+                    Layanan Terpadu untuk Orang Tua &amp; Siswa
+                  </h3>
+                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    <li>• Pendaftaran online melalui portal resmi sekolah.</li>
+                    <li>• Pelaksanaan Tes Potensi Akademik (TPA) terhubung nomor pendaftaran.</li>
+                    <li>• Pemantauan status berkas, jadwal wawancara, dan hasil resmi secara langsung.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
           </div>
 
-          {/* Card 2: AKSES CALON SISWA */}
-          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 sm:p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center gap-3.5 pb-3.5 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-400">
-                <GraduationCap className="h-5 w-5" />
-              </div>
+          {/* Panduan Alur Pendaftaran */}
+          <div
+            id="panduan"
+            className="scroll-mt-24 rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
               <div>
-                <h2 className="text-sm sm:text-base font-bold tracking-tight text-emerald-700 dark:text-emerald-400">
-                  AKSES CALON SISWA
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#2563EB] dark:text-blue-400">
+                  Panduan Resmi
+                </p>
+                <h2 className="mt-1 text-xl sm:text-2xl font-extrabold tracking-tight text-[#102A56] dark:text-white">
+                  Alur Mengikuti SPMB &amp; TPA
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Pilih layanan yang ingin Anda akses
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenInstallGuide}
+                className="inline-flex items-center gap-2 self-start rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-[#102A56] transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                <Smartphone className="h-4 w-4 text-amber-600 dark:text-amber-300" />
+                <span>Panduan Install Aplikasi</span>
+              </button>
+            </div>
+
+            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">01.</p>
+                <h3 className="mt-1.5 text-sm font-bold text-[#102A56] dark:text-white">
+                  Isi Formulir Pendaftaran
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Klik menu Pendaftaran SPMB untuk mendaftarkan data calon murid baru dan memperoleh nomor pendaftaran.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">02.</p>
+                <h3 className="mt-1.5 text-sm font-bold text-[#102A56] dark:text-white">
+                  Verifikasi Berkas &amp; Wawancara
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Lengkapi berkas persyaratan dan pantau jadwal wawancara melalui menu Cek Status SPMB.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">03.</p>
+                <h3 className="mt-1.5 text-sm font-bold text-[#102A56] dark:text-white">
+                  Kerjakan Tes TPA
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Buka kartu Tes Potensi Akademik (TPA) dan masuk menggunakan Nomor Pendaftaran SPMB Anda.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                <p className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">04.</p>
+                <h3 className="mt-1.5 text-sm font-bold text-[#102A56] dark:text-white">
+                  Cek Pengumuman Resmi
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Lihat hasil kelulusan TPA dan status penerimaan resmi melalui menu Lihat Informasi Hasil / Status SPMB.
                 </p>
               </div>
             </div>
+          </div>
 
-            <div className="mt-3.5 space-y-2.5">
-              {/* 1. Pendaftaran SPMB */}
-              <a
-                href="https://smpxaveriusmetro.sch.id/spmb-2027/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/75 px-3.5 py-2.5 text-left transition-colors hover:bg-[#DBEAFE] dark:border-blue-900/60 dark:bg-blue-950/30 dark:hover:bg-blue-950/60"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-[#2563EB] shadow-2xs dark:bg-slate-800 dark:text-blue-400">
-                    <ClipboardList className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#102A56] dark:text-white">
-                      Pendaftaran SPMB
+          {/* Kontak Sekolah */}
+          <div
+            id="kontak"
+            className="scroll-mt-24 rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#2563EB] dark:text-blue-400">
+                  Kontak Panitia SPMB
+                </p>
+                <h2 className="mt-1 text-xl sm:text-2xl font-extrabold tracking-tight text-[#102A56] dark:text-white">
+                  {branding.schoolName}
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                  Hubungi sekretariat sekolah apabila memerlukan informasi lebih lanjut terkait pendaftaran murid baru.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:max-w-3xl">
+                <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-800/50">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-blue-400" />
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Alamat
                     </p>
-                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      Portal resmi pendaftaran murid baru SMP Xaverius Metro
+                    <p className="mt-0.5 text-xs font-medium text-[#102A56] dark:text-slate-200">
+                      {branding.address}
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-blue-400" />
-              </a>
 
-              {/* 2. Tes Potensi Akademik (TPA) */}
-              <button
-                type="button"
-                onClick={() => setTpaPortalOpen(true)}
-                className="flex w-full items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 text-left transition-colors hover:bg-amber-100/80 dark:border-amber-900/60 dark:bg-amber-950/30 dark:hover:bg-amber-950/50"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-amber-600 shadow-2xs dark:bg-slate-800 dark:text-amber-400">
-                    <Award className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#102A56] dark:text-white">
-                      Tes Potensi Akademik (TPA)
+                <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-800/50">
+                  <Phone className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-blue-400" />
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Telepon
                     </p>
-                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      Kerjakan tes menggunakan nomor pendaftaran SPMB
+                    <p className="mt-0.5 font-mono text-xs font-semibold text-[#102A56] dark:text-slate-200">
+                      {branding.phone}
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              </button>
 
-              {/* 3. Lihat Informasi Hasil / Status SPMB */}
-              <button
-                type="button"
-                onClick={() => {
-                  setStatusError(null);
-                  setStatusResult(null);
-                  setStatusModalOpen(true);
-                }}
-                className="flex w-full items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 text-left transition-colors hover:bg-emerald-100/80 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-emerald-700 shadow-2xs dark:bg-slate-800 dark:text-emerald-400">
-                    <FileCheck2 className="h-4 w-4" />
-                  </div>
+                <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-800/50">
+                  <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-blue-400" />
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#102A56] dark:text-white">
-                      Lihat Informasi Hasil / Status SPMB
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Email
                     </p>
-                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      Cek status berkas, wawancara & pengumuman resmi TPA
+                    <p className="mt-0.5 break-all text-xs font-medium text-[#102A56] dark:text-slate-200">
+                      {branding.email}
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
-              </button>
+              </div>
             </div>
           </div>
-        </div>
+        </section>
+      </main>
 
-        {/* Footer */}
-        <div className="text-center text-xs text-slate-500 dark:text-slate-400">
-          2026 · SMP Xaverius Metro · SPMB SMP XAVERIUS METRO
+      {/* Footer with Blue & Yellow Wave Design */}
+      <footer className="mt-auto relative overflow-hidden bg-[#F4F7FC] dark:bg-[#081226]">
+        <div className="relative w-full leading-none" aria-hidden="true">
+          <svg
+            viewBox="0 0 1440 120"
+            preserveAspectRatio="none"
+            className="block h-14 w-full sm:h-20"
+          >
+            <path
+              d="M0,48 C240,104 480,0 720,44 C960,88 1200,12 1440,52 L1440,120 L0,120 Z"
+              fill="#FACC15"
+              fillOpacity="0.92"
+            />
+            <path
+              d="M0,62 C260,12 520,108 780,58 C1040,10 1260,92 1440,42 L1440,120 L0,120 Z"
+              fill="#2563EB"
+              fillOpacity="0.88"
+            />
+            <path
+              d="M0,74 C320,116 620,24 940,68 C1180,100 1320,56 1440,72 L1440,120 L0,120 Z"
+              fill="#102A56"
+            />
+          </svg>
         </div>
-      </div>
+        <div className="bg-[#102A56] px-4 py-5 text-center">
+          <p className="text-xs font-normal text-white">2026.SMP Xaverius Metro</p>
+        </div>
+      </footer>
 
-      {/* Modal 2: Portal Tes Potensi Akademik (TPA) */}
+      {/* Modal: Portal Tes Potensi Akademik (TPA) */}
       <StudentTpaPortalModal
         open={tpaPortalOpen}
         branding={branding}
@@ -889,15 +1143,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         onToast={onToast}
       />
 
-      {/* Modal 3: Lihat Informasi Hasil / Status SPMB */}
-      {statusModalOpen && (
+      {/* Modal: Lihat Informasi Hasil / Status SPMB */}
+      <PublicAdmissionStatusModal
+        open={statusModalOpen}
+        branding={branding}
+        onClose={() => setStatusModalOpen(false)}
+        onToast={onToast}
+      />
+
+      {/* Modal: Panduan Install Aplikasi (Android / Laptop / iPhone) */}
+      {installGuideOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#102A56]/60 p-3 sm:p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
         >
-          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] bg-gradient-to-r from-[#102A56] to-[#1D4ED8] px-5 py-4 text-white dark:border-slate-800">
+          <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3 bg-gradient-to-r from-[#102A56] to-[#1D4ED8] px-5 py-4 text-white">
               <div className="flex items-center gap-3">
                 <SchoolLogo
                   logoData={branding.logoData}
@@ -905,172 +1167,155 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   sizeClass="h-10 w-10"
                 />
                 <div>
-                  <p className="text-[11px] font-semibold text-[#DBEAFE]">{branding.schoolName}</p>
                   <h3 className="text-base font-bold text-white">
-                    Cek Status & Pengumuman Hasil SPMB
+                    Panduan Install Aplikasi
                   </h3>
+                  <p className="text-xs text-blue-100">
+                    {detectedDeviceLabel} · {browserLabel}
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setStatusModalOpen(false)}
-                className="flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/25"
-                aria-label="Tutup cek status"
+                onClick={() => setInstallGuideOpen(false)}
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                aria-label="Tutup panduan instalasi"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <form onSubmit={handleStatusLookup} className="space-y-2.5">
-                <label
-                  htmlFor="public-status-reg"
-                  className="block text-xs font-bold text-[#102A56] dark:text-slate-200"
-                >
-                  Masukkan Nomor Pendaftaran SPMB
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="public-status-reg"
-                      type="text"
-                      value={statusRegInput}
-                      onChange={(e) => setStatusRegInput(e.target.value)}
-                      placeholder="Contoh: SPMB-2627-001"
-                      className="w-full rounded-xl border border-[#CBD5E1] bg-slate-50 py-2.5 pl-10 pr-4 font-mono text-sm font-semibold uppercase text-[#102A56] placeholder:normal-case placeholder:font-sans focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
+              {isInstallable && !isInstalled && (
+                <div className="flex flex-col gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4 sm:flex-row sm:items-center sm:justify-between dark:border-blue-900 dark:bg-blue-950/50">
+                  <div className="text-xs text-[#102A56] dark:text-blue-200">
+                    <p className="font-bold">Browser Anda Siap Instalasi Langsung</p>
+                    <p className="mt-0.5 text-slate-600 dark:text-blue-300">
+                      Klik tombol di samping untuk memasang aplikasi ke layar utama perangkat.
+                    </p>
                   </div>
                   <button
-                    type="submit"
-                    disabled={statusLoading}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-4 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-60"
+                    type="button"
+                    onClick={() => {
+                      void handleInstallNow();
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 py-2.5 text-xs font-bold text-[#102A56] shadow-xs hover:bg-[#FDE047]"
                   >
-                    {statusLoading ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Search className="h-4 w-4" />
-                    )}
-                    <span>Periksa Status</span>
+                    <Download className="h-4 w-4" />
+                    <span>Install Sekarang</span>
                   </button>
                 </div>
-              </form>
+              )}
 
-              {statusError && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  {statusError}
+              {/* Platform Tabs */}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveInstallTab('android')}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    activeInstallTab === 'android'
+                      ? 'bg-[#102A56] text-white shadow-xs'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Smartphone className="h-4 w-4" />
+                  <span>Android</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveInstallTab('desktop')}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    activeInstallTab === 'desktop'
+                      ? 'bg-[#102A56] text-white shadow-xs'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Laptop className="h-4 w-4" />
+                  <span>Laptop / Desktop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveInstallTab('ios')}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    activeInstallTab === 'ios'
+                      ? 'bg-[#102A56] text-white shadow-xs'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Share className="h-4 w-4" />
+                  <span>iPhone / iOS</span>
+                </button>
+              </div>
+
+              {activeInstallTab === 'android' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/60">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-[#102A56] dark:text-white">
+                    <Smartphone className="h-4 w-4 text-[#2563EB]" />
+                    <span>Cara Install di HP / Tablet Android (Chrome / Edge)</span>
+                  </h4>
+                  <ol className="mt-3 list-decimal space-y-2 pl-5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    <li>
+                      Buka halaman aplikasi melalui <strong>Google Chrome</strong> atau <strong>Microsoft Edge</strong>.
+                    </li>
+                    <li>
+                      Ketuk tombol <strong>INSTALL APLIKASI &rarr; INSTALL SEKARANG</strong>, lalu pilih <strong>Instal</strong> jika muncul jendela konfirmasi.
+                    </li>
+                    <li>
+                      Jika belum muncul otomatis, ketuk menu titik tiga (<strong>⋮</strong>) di pojok kanan atas Chrome lalu pilih <strong>Tambahkan ke layar utama / Instal aplikasi</strong>.
+                    </li>
+                  </ol>
                 </div>
               )}
 
-              {statusResult && (
-                <div className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs dark:border-slate-700 dark:bg-slate-800/60">
-                  <div className="border-b border-slate-200 pb-3 dark:border-slate-700">
-                    <p className="font-mono text-[11px] font-bold text-[#2563EB] dark:text-blue-300">
-                      {statusResult.registrationNumber} · TA {statusResult.academicYearCode}
-                    </p>
-                    <p className="mt-0.5 text-base font-bold text-[#102A56] dark:text-white">
-                      {statusResult.fullName}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {statusResult.originSchoolName} · Jalur {statusResult.registrationPath}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                      <span className="block text-[10px] font-semibold text-slate-500">
-                        Status Penerimaan
-                      </span>
-                      <strong className="text-xs text-[#102A56] dark:text-white">
-                        {statusResult.currentStatus}
-                      </strong>
-                    </div>
-                    <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                      <span className="block text-[10px] font-semibold text-slate-500">
-                        Pengembalian Berkas
-                      </span>
-                      <strong className="text-xs text-slate-800 dark:text-slate-200">
-                        {statusResult.fileReturnStatus}
-                      </strong>
-                    </div>
-                    <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                      <span className="block text-[10px] font-semibold text-slate-500">
-                        Jadwal & Status Wawancara
-                      </span>
-                      <strong className="text-xs text-slate-800 dark:text-slate-200">
-                        {statusResult.interviewStatus}
-                      </strong>
-                      {statusResult.interviewDate || statusResult.interviewTime ? (
-                        <div className="mt-1 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                          {statusResult.interviewDate && (
-                            <p>
-                              Tanggal:{' '}
-                              <span className="font-mono font-semibold text-[#102A56] dark:text-blue-300">
-                                {statusResult.interviewDate}
-                              </span>
-                            </p>
-                          )}
-                          {statusResult.interviewTime && (
-                            <p>
-                              Jam:{' '}
-                              <span className="font-mono font-semibold text-[#102A56] dark:text-blue-300">
-                                {statusResult.interviewTime}
-                              </span>
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                          Jadwal wawancara belum ditentukan
-                        </p>
-                      )}
-                      {statusResult.interviewNotes && (
-                        <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                          Catatan: {statusResult.interviewNotes}
-                        </p>
-                      )}
-                    </div>
-                    <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                      <span className="block text-[10px] font-semibold text-slate-500">
-                        Keikutsertaan TPA
-                      </span>
-                      <strong className="text-xs text-slate-800 dark:text-slate-200">
-                        {statusResult.tpaAttendanceStatus}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {statusResult.publishedTpaResult ? (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/40">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                            Pengumuman Resmi TPA ({statusResult.publishedTpaResult.announcementNumber})
-                          </p>
-                          <p className="mt-0.5 text-sm font-bold text-[#102A56] dark:text-white">
-                            Hasil: {statusResult.publishedTpaResult.resultStatus}
-                          </p>
-                        </div>
-                        {statusResult.publishedTpaResult.score !== null && (
-                          <div className="rounded-xl bg-white px-3 py-1.5 text-center shadow-2xs dark:bg-slate-900">
-                            <span className="block text-[10px] text-slate-500">Nilai</span>
-                            <strong className="font-mono text-base font-bold text-[#102A56] dark:text-blue-300">
-                              {statusResult.publishedTpaResult.score}
-                            </strong>
-                          </div>
-                        )}
-                      </div>
-                      <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                        Tanggal pengumuman: {statusResult.publishedTpaResult.announcementDate}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-slate-200 bg-white p-3 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-                      Pengumuman resmi hasil Tes Potensi Akademik belum diterbitkan untuk peserta ini.
-                    </div>
-                  )}
+              {activeInstallTab === 'desktop' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/60">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-[#102A56] dark:text-white">
+                    <Monitor className="h-4 w-4 text-[#2563EB]" />
+                    <span>Cara Install di Laptop / Desktop (Chrome / Edge)</span>
+                  </h4>
+                  <ol className="mt-3 list-decimal space-y-2 pl-5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    <li>
+                      Buka aplikasi menggunakan <strong>Google Chrome</strong> atau <strong>Microsoft Edge</strong>.
+                    </li>
+                    <li>
+                      Pilih <strong>INSTALL APLIKASI &rarr; INSTALL SEKARANG</strong> atau klik ikon instalasi di sisi kanan bilah alamat browser.
+                    </li>
+                    <li>
+                      Klik <strong>Install</strong> untuk menyematkan aplikasi ke Desktop atau Taskbar.
+                    </li>
+                  </ol>
                 </div>
               )}
+
+              {activeInstallTab === 'ios' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/60">
+                  <h4 className="flex items-center gap-2 text-sm font-bold text-[#102A56] dark:text-white">
+                    <Share className="h-4 w-4 text-[#2563EB]" />
+                    <span>Cara Install di iPhone / iPad (Safari)</span>
+                  </h4>
+                  <ol className="mt-3 list-decimal space-y-2 pl-5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    <li>
+                      Pastikan halaman ini dibuka menggunakan browser <strong>Safari</strong> bawaan iPhone/iPad.
+                    </li>
+                    <li>
+                      Ketuk tombol <strong>Bagikan (Share)</strong> berbentuk kotak dengan panah ke atas di bilah navigasi Safari.
+                    </li>
+                    <li>
+                      Gulir ke bawah lalu pilih <strong>Tambah ke Layar Utama (Add to Home Screen)</strong>, kemudian ketuk <strong>Tambah (Add)</strong>.
+                    </li>
+                  </ol>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-100 px-5 py-3.5 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="w-full rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] py-2.5 text-sm font-semibold text-white hover:opacity-95"
+              >
+                Tutup Panduan
+              </button>
             </div>
           </div>
         </div>
@@ -1120,7 +1365,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             ) : (
               <form onSubmit={handleForgotSubmit} className="mt-5 space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Username atau Email Akun Anda
                   </label>
                   <input
@@ -1133,7 +1378,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Catatan Verifikasi (Opsional)
                   </label>
                   <input

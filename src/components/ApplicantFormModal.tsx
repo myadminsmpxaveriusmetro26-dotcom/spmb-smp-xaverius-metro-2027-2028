@@ -20,7 +20,9 @@ import {
 import {
   DOC_SLOTS,
   INITIAL_PAYMENT_STATUS_OPTIONS,
+  normalizeRegistrationWave,
   normalizeReligion,
+  REGISTRATION_WAVES,
   RELIGIONS,
   resolveIncomeOptions,
 } from '../lib/constants.ts';
@@ -97,6 +99,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
     new Date().toISOString().slice(0, 10),
   );
   const [registrationMode, setRegistrationMode] = useState<string>('Pendaftaran Offline');
+  const [registrationWave, setRegistrationWave] = useState<string>('Gelombang 1');
 
   // A. Data Calon Murid
   const [fullName, setFullName] = useState('');
@@ -190,6 +193,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
         academicYearId,
         registrationDate,
         registrationMode,
+        registrationWave,
         fullName,
         gender,
         nisn,
@@ -251,6 +255,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
       academicYearId,
       registrationDate,
       registrationMode,
+      registrationWave,
       fullName,
       gender,
       nisn,
@@ -354,6 +359,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
       setPreviewNumber(editingApplicant.registrationNumber);
       setRegistrationDate(editingApplicant.registrationDate);
       setRegistrationMode(editingApplicant.registrationMode || 'Pendaftaran Offline');
+      setRegistrationWave(normalizeRegistrationWave(editingApplicant.registrationWave) || '');
       setFullName(editingApplicant.fullName);
       setGender(editingApplicant.gender);
       setNisn(editingApplicant.nisn);
@@ -422,6 +428,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
       setAcademicYearId(targetId);
       setRegistrationDate(new Date().toISOString().slice(0, 10));
       setRegistrationMode('Pendaftaran Offline');
+      setRegistrationWave('Gelombang 1');
       setFullName('');
       setGender('Laki-laki');
       setNisn('');
@@ -648,6 +655,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
         academicYearId,
         registrationDate,
         registrationMode,
+        registrationWave: registrationWave || null,
         fullName,
         gender,
         nisn,
@@ -821,7 +829,7 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
 
             {/* SECTION A */}
             <div className={activeTab === 'A' ? 'space-y-4' : 'hidden'}>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Tahun Ajaran *
@@ -841,6 +849,25 @@ export const ApplicantFormModal: React.FC<ApplicantFormModalProps> = ({
                     {years.map((y) => (
                       <option key={y.id} value={y.id}>
                         {y.code} {y.isActive ? '(Aktif)' : `(${y.status})`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Gelombang Pendaftaran *
+                  </label>
+                  <select
+                    value={registrationWave}
+                    onChange={(e) => setRegistrationWave(e.target.value)}
+                    className="w-full rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2.5 text-sm font-semibold text-[#102A56] focus:border-[#2563EB] focus:outline-none dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-100"
+                  >
+                    {(!editingApplicant ? false : registrationWave === '') && (
+                      <option value="">-- Belum Ditetapkan --</option>
+                    )}
+                    {REGISTRATION_WAVES.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
                       </option>
                     ))}
                   </select>

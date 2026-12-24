@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS applicants (
   residence_choice TEXT NOT NULL DEFAULT 'Orang Tua/Wali',
   additional_notes TEXT,
   registration_mode TEXT NOT NULL DEFAULT 'Pendaftaran Offline',
+  registration_wave TEXT,
   current_status TEXT NOT NULL DEFAULT 'Menunggu Verifikasi',
   file_return_status TEXT NOT NULL DEFAULT 'Belum kembali',
   file_submitted_date TEXT,
@@ -365,11 +366,84 @@ CREATE TABLE IF NOT EXISTS applicant_workspace_emails (
   email TEXT NOT NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS google_workspace_oauth_tokens (
+  id SERIAL PRIMARY KEY,
+  provider TEXT NOT NULL UNIQUE DEFAULT 'google',
+  connected_email TEXT,
+  connected_name TEXT,
+  encrypted_refresh_token TEXT,
+  encrypted_access_token TEXT,
+  access_token_expires_at TIMESTAMP,
+  token_scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  token_status TEXT NOT NULL DEFAULT 'DISCONNECTED',
+  token_error_message TEXT,
+  connected_by_user_id INTEGER,
+  connected_by_name TEXT,
+  last_refreshed_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS applicant_drive_document_links (
+  id SERIAL PRIMARY KEY,
+  applicant_id INTEGER NOT NULL REFERENCES applicants(id) ON DELETE CASCADE,
+  registration_number TEXT NOT NULL,
+  document_type TEXT NOT NULL,
+  source_file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  content_sha256 TEXT NOT NULL,
+  drive_file_id TEXT NOT NULL,
+  drive_file_name TEXT NOT NULL,
+  drive_folder_id TEXT NOT NULL,
+  drive_folder_name TEXT NOT NULL,
+  drive_web_view_link TEXT,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  superseded_by_drive_file_id TEXT,
+  error_message TEXT,
+  uploaded_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  uploaded_by_name TEXT,
+  uploaded_at TIMESTAMP NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS applicant_payment_drive_archives (
+  id SERIAL PRIMARY KEY,
+  applicant_id INTEGER NOT NULL REFERENCES applicants(id) ON DELETE CASCADE,
+  registration_number TEXT NOT NULL,
+  applicant_name TEXT NOT NULL,
+  doc_kind TEXT NOT NULL,
+  version_number INTEGER NOT NULL DEFAULT 1,
+  is_latest BOOLEAN NOT NULL DEFAULT true,
+  document_date TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  content_sha256 TEXT NOT NULL,
+  drive_file_id TEXT NOT NULL,
+  drive_folder_id TEXT NOT NULL,
+  drive_folder_name TEXT NOT NULL,
+  drive_web_view_link TEXT,
+  billing_snapshot_summary JSONB,
+  uploaded_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  uploaded_by_name TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT now()
+);
 `;
 
 const hasPostgresConfig = Boolean(process.env.SQL_HOST);
 
+function assertPersistentStorageInProduction(): void {
+  if (!hasPostgresConfig && process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Database permanen (Cloud SQL PostgreSQL) belum terkonfigurasi: variabel SQL_HOST tidak ditemukan pada environment produksi.',
+    );
+  }
+}
+
 function getOrCreatePglite(): PGlite {
+  assertPersistentStorageInProduction();
   if (!global._pgliteClient) {
     console.warn(
       '[AI Studio] SQL_HOST not set — using embedded in-memory PostgreSQL (PGlite). Provision Cloud SQL for persistent storage.',
@@ -385,6 +459,7 @@ function getOrCreatePglite(): PGlite {
 
 export async function ensureDatabaseReady(): Promise<void> {
   if (hasPostgresConfig) return;
+  assertPersistentStorageInProduction();
   getOrCreatePglite();
   if (global._pgliteReadyPromise) {
     await global._pgliteReadyPromise;
@@ -394,11 +469,7 @@ export async function ensureDatabaseReady(): Promise<void> {
 export const createPool = (): Pool => {
   if (hasPostgresConfig) {
     if (!global._postgresPool) {
-      const targetDatabase =
-        !process.env.SQL_DB_NAME ||
-        process.env.SQL_DB_NAME === 'cloud_sql_development_database'
-          ? 'cloud_sql_production_database'
-          : process.env.SQL_DB_NAME;
+      const targetDatabase = process.env.SQL_DB_NAME || 'cloud_sql_development_database';
 
       global._postgresPool = new Pool({
         host: process.env.SQL_HOST,

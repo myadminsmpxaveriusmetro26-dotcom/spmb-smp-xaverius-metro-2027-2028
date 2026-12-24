@@ -1,51 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
-  CheckCircle2,
-  Cloud,
-  Database,
-  ExternalLink,
-  FileSpreadsheet,
-  FileText,
-  FolderCheck,
-  FolderPlus,
-  Loader2,
-  LogOut,
-  Mail,
-  RefreshCw,
-  Save,
-  Send,
-  ShieldCheck,
-  Table2,
-  Upload,
-  XCircle,
+  Activity, CheckCircle2, ChevronDown, ChevronUp, Cloud, Database, ExternalLink, FileSpreadsheet,
+  FileText, FolderCheck, FolderPlus, KeyRound, Loader2, LogOut, RefreshCw, Save,
+  ShieldCheck, Table2, Upload, XCircle,
 } from 'lucide-react';
-import { apiFetch, type ApplicantListItem, type AuthUser, type SchoolSettingsData } from '../lib/api.ts';
-import {
-  connectGoogleWorkspacePopup,
-  disconnectGoogleWorkspaceSession,
-  subscribeWorkspaceAuth,
-  type WorkspaceSessionState,
-} from '../lib/googleWorkspaceAuth.ts';
+
+import { type AuthUser, type SchoolSettingsData } from '../lib/api.ts';
+
 import {
   DEFAULT_DOCS_TEMPLATES,
-  DEFAULT_GMAIL_TEMPLATES,
   SHEETS_MANAGED_TABS,
+  WORKSPACE_REQUIRED_APIS,
   WORKSPACE_ROOT_FOLDER_NAME,
+  WORKSPACE_SCOPES,
   WORKSPACE_SUBFOLDERS,
-  type GmailTemplateCategory,
-  type GmailTemplateConfig,
+  type GlobalDriveBackupAuditSummary,
   type GoogleDocsTemplateConfig,
   type GoogleDocsTemplateType,
   type GoogleWorkspaceLogItem,
   type GoogleWorkspaceSettingsDto,
   type WorkspaceFolderKey,
 } from '../lib/googleWorkspaceTypes.ts';
+
 import {
   backupDatabaseToDrive,
-  connectWorkspaceAccountOnServer,
+  connectGoogleWorkspaceOAuthPopup,
   createWorkspaceSpreadsheet,
   disconnectWorkspaceAccountOnServer,
+  fetchGlobalDriveBackupAudit,
   fetchWorkspaceLogs,
   fetchWorkspaceStatus,
   initDriveFolderHierarchy,
@@ -58,8 +40,9 @@ import {
   type DriveFolderItem,
   type WorkspaceConnectionTestResponse,
 } from '../lib/workspaceClient.ts';
+
 import { ConfirmDialog } from './ConfirmDialog.tsx';
-import { GmailComposeModal, GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
+import { GoogleDocsGeneratorModal } from './WorkspaceActionModals.tsx';
 
 interface GoogleWorkspacePanelProps {
   user: AuthUser;
@@ -72,7 +55,7 @@ interface GoogleWorkspacePanelProps {
   ) => void;
 }
 
-type WorkspaceSection = 'DRIVE' | 'SHEETS' | 'DOCS' | 'GMAIL' | 'LOGS';
+type WorkspaceSection = 'DRIVE' | 'SHEETS' | 'DOCS' | 'LOGS';
 
 export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   user,
@@ -80,11 +63,6 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   onToast,
 }) => {
   const [section, setSection] = useState<WorkspaceSection>('DRIVE');
-  const [wsAuth, setWsAuth] = useState<WorkspaceSessionState>({
-    hasToken: false,
-    email: null,
-    displayName: null,
-  });
   const [wsSettings, setWsSettings] = useState<GoogleWorkspaceSettingsDto | null>(null);
   const [logs, setLogs] = useState<GoogleWorkspaceLogItem[]>([]);
   const [logFilter, setLogFilter] = useState<string>('');
@@ -92,6 +70,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   const [connecting, setConnecting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<WorkspaceConnectionTestResponse | null>(null);
+  const [showOAuthDetails, setShowOAuthDetails] = useState(false);
 
   // Drive states
   const [driveRootName, setDriveRootName] = useState(WORKSPACE_ROOT_FOLDER_NAME);
@@ -105,6 +84,9 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     mimeType: string;
     base64Data: string;
   } | null>(null);
+  const [driveBackupAudit, setDriveBackupAudit] =
+    useState<GlobalDriveBackupAuditSummary | null>(null);
+  const [loadingAudit, setLoadingAudit] = useState(false);
 
   // Sheets states
   const [sheetUrlInput, setSheetUrlInput] = useState('');
@@ -115,21 +97,14 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   const [spreadsheetsList, setSpreadsheetsList] = useState<DriveFolderItem[]>([]);
   const [loadingSheetsList, setLoadingSheetsList] = useState(false);
 
-  // Docs & Gmail templates
+ // Google Docs templates
   const [docsTemplates, setDocsTemplates] =
     useState<GoogleDocsTemplateConfig[]>(DEFAULT_DOCS_TEMPLATES);
   const [selectedDocsType, setSelectedDocsType] =
     useState<GoogleDocsTemplateType>('SURAT_PEMBERITAHUAN');
-  const [gmailTemplates, setGmailTemplates] =
-    useState<GmailTemplateConfig[]>(DEFAULT_GMAIL_TEMPLATES);
-  const [selectedGmailCategory, setSelectedGmailCategory] =
-    useState<GmailTemplateCategory>('PENDAFTARAN_BERHASIL');
-  const [gmailSenderName, setGmailSenderName] = useState('Panitia SPMB SMP Xaverius Metro');
-
+  
   // Action modals & confirmations
   const [docsModalOpen, setDocsModalOpen] = useState(false);
-  const [gmailModalOpen, setGmailModalOpen] = useState(false);
-  const [applicantsForGmail, setApplicantsForGmail] = useState<ApplicantListItem[]>([]);
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmState, setConfirmState] = useState<{
@@ -141,28 +116,37 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     action: () => Promise<void>;
   } | null>(null);
 
-  useEffect(() => subscribeWorkspaceAuth(setWsAuth), []);
+const syncLocalFromDto = useCallback((dto: GoogleWorkspaceSettingsDto) => {
+  setWsSettings(dto);
+  setDriveRootName(dto.driveRootFolderName || WORKSPACE_ROOT_FOLDER_NAME);
+  setDriveAutoUploadDocs(dto.driveAutoUploadDocs);
+  setDriveAutoBackupEnabled(dto.driveAutoBackupEnabled);
+  setSheetUrlInput(dto.sheetsSpreadsheetUrl || dto.sheetsSpreadsheetId || '');
+  setSheetsAutoSyncEnabled(dto.sheetsAutoSyncEnabled);
 
-  const syncLocalFromDto = useCallback((dto: GoogleWorkspaceSettingsDto) => {
-    setWsSettings(dto);
-    setDriveRootName(dto.driveRootFolderName || WORKSPACE_ROOT_FOLDER_NAME);
-    setDriveAutoUploadDocs(dto.driveAutoUploadDocs);
-    setDriveAutoBackupEnabled(dto.driveAutoBackupEnabled);
-    setSheetUrlInput(dto.sheetsSpreadsheetUrl || dto.sheetsSpreadsheetId || '');
-    setSheetsAutoSyncEnabled(dto.sheetsAutoSyncEnabled);
-    setDocsTemplates(
-      dto.docsTemplates?.length ? dto.docsTemplates : DEFAULT_DOCS_TEMPLATES,
-    );
-    setGmailTemplates(
-      dto.gmailTemplates?.length ? dto.gmailTemplates : DEFAULT_GMAIL_TEMPLATES,
-    );
-    setGmailSenderName(dto.gmailSenderName || 'Panitia SPMB SMP Xaverius Metro');
+  setDocsTemplates(
+    dto.docsTemplates?.length
+      ? dto.docsTemplates
+      : DEFAULT_DOCS_TEMPLATES,
+  );
+}, []);
+
+  const loadDriveAudit = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const audit = await fetchGlobalDriveBackupAudit();
+      setDriveBackupAudit(audit);
+    } catch {
+      // Non-blocking audit summary
+    } finally {
+      setLoadingAudit(false);
+    }
   }, []);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchWorkspaceStatus();
+      const [res] = await Promise.all([fetchWorkspaceStatus(), loadDriveAudit()]);
       syncLocalFromDto(res.settings);
       setLogs(res.logs);
     } catch (err) {
@@ -174,7 +158,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [syncLocalFromDto, onToast]);
+  }, [syncLocalFromDto, loadDriveAudit, onToast]);
 
   useEffect(() => {
     void loadStatus();
@@ -187,20 +171,30 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
       .catch(() => {});
   }, [section, logFilter]);
 
+  const isServerConnected = Boolean(
+    wsSettings?.isConnected && wsSettings?.hasRefreshToken,
+  );
+
   const handleConnectGoogle = async () => {
     setConnecting(true);
     try {
-      await connectGoogleWorkspacePopup();
-      const res = await connectWorkspaceAccountOnServer();
-      syncLocalFromDto(res.settings);
-      const diag = await testWorkspaceConnections().catch(() => null);
-      if (diag) setTestResult(diag);
+      const oauthRes = await connectGoogleWorkspaceOAuthPopup();
       await loadStatus();
-      onToast(
-        'success',
-        'Google Workspace Terhubung',
-        `Akun ${res.settings.connectedEmail || 'Google'} siap untuk Drive, Sheets, Docs, dan Gmail.`,
-      );
+      const diag = await testWorkspaceConnections();
+      setTestResult(diag);
+      if (diag.overallConnected) {
+        onToast(
+          'success',
+          'Google Workspace Terhubung',
+          `Akun ${oauthRes.email || diag.email || 'Google'} siap untuk Drive, Sheets, dan Docs bagi seluruh petugas.`,
+        );
+      } else {
+        onToast(
+          'warning',
+          'Akun Terhubung, Sebagian Layanan Memerlukan Perhatian',
+          diag.checks.map((c) => `${c.label}: ${c.connected ? 'OK' : 'Perlu Cek'}`).join(' · '),
+        );
+      }
     } catch (err) {
       onToast(
         'error',
@@ -213,11 +207,11 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   };
 
   const handleTestConnection = async () => {
-    if (!wsAuth.hasToken) {
+    if (!isServerConnected) {
       onToast(
         'warning',
-        'Otorisasi Sesi Diperlukan',
-        'Klik tombol Google di atas terlebih dahulu untuk mengotorisasi sesi browser ini.',
+        'Akun Google Sekolah Belum Terhubung',
+        'Klik tombol "Hubungkan Google Workspace" terlebih dahulu untuk menghubungkan akun Google sekolah.',
       );
       return;
     }
@@ -225,14 +219,16 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     try {
       const diag = await testWorkspaceConnections();
       setTestResult(diag);
+      await loadStatus();
       onToast(
         diag.overallConnected ? 'success' : 'warning',
         diag.overallConnected
-          ? 'Semua 4 Layanan Google Workspace Siap'
+          ? 'Semua 3 Layanan Google Workspace Siap'
           : 'Sebagian Layanan Memerlukan Perhatian',
         diag.checks.map((c) => `${c.label}: ${c.connected ? 'OK' : 'Perlu Cek'}`).join(' · '),
       );
     } catch (err) {
+      await loadStatus();
       onToast(
         'error',
         'Pengujian Koneksi Gagal',
@@ -243,32 +239,37 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     }
   };
 
-  const handleSaveConfig = async (customPatch?: Record<string, unknown>) => {
-    setSavingConfig(true);
-    try {
-      const res = await saveWorkspaceConfig({
-        driveRootFolderName: driveRootName.trim() || WORKSPACE_ROOT_FOLDER_NAME,
-        driveAutoUploadDocs,
-        driveAutoBackupEnabled,
-        sheetsSpreadsheetUrl: sheetUrlInput.trim() || '',
-        sheetsAutoSyncEnabled,
-        docsTemplates,
-        gmailTemplates,
-        gmailSenderName: gmailSenderName.trim() || 'Panitia SPMB SMP Xaverius Metro',
-        ...customPatch,
-      });
-      syncLocalFromDto(res.settings);
-      onToast('success', 'Pengaturan Workspace Disimpan', 'Konfigurasi berhasil disimpan.');
-    } catch (err) {
-      onToast(
-        'error',
-        'Gagal Menyimpan Konfigurasi',
-        err instanceof Error ? err.message : undefined,
-      );
-    } finally {
-      setSavingConfig(false);
-    }
-  };
+const handleSaveConfig = async (customPatch?: Record<string, unknown>) => {
+  setSavingConfig(true);
+
+  try {
+    const res = await saveWorkspaceConfig({
+      driveRootFolderName: driveRootName.trim() || WORKSPACE_ROOT_FOLDER_NAME,
+      driveAutoUploadDocs,
+      driveAutoBackupEnabled,
+      sheetsSpreadsheetUrl: sheetUrlInput.trim() || '',
+      sheetsAutoSyncEnabled,
+      docsTemplates,
+      ...customPatch,
+    });
+
+    syncLocalFromDto(res.settings);
+
+    onToast(
+      'success',
+      'Pengaturan Workspace Disimpan',
+      'Konfigurasi berhasil disimpan.',
+    );
+  } catch (err) {
+    onToast(
+      'error',
+      'Gagal Menyimpan Konfigurasi',
+      err instanceof Error ? err.message : undefined,
+    );
+  } finally {
+    setSavingConfig(false);
+  }
+};
 
   const openConfirm = (cfg: {
     title: string;
@@ -299,8 +300,8 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   };
 
   const handleLoadDriveFolders = async () => {
-    if (!wsAuth.hasToken) {
-      onToast('warning', 'Otorisasi Diperlukan', 'Hubungkan akun Google terlebih dahulu.');
+    if (!isServerConnected) {
+      onToast('warning', 'Otorisasi Diperlukan', 'Hubungkan akun Google sekolah terlebih dahulu.');
       return;
     }
     setLoadingDriveFolders(true);
@@ -319,8 +320,8 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
   };
 
   const handleLoadSpreadsheets = async () => {
-    if (!wsAuth.hasToken) {
-      onToast('warning', 'Otorisasi Diperlukan', 'Hubungkan akun Google terlebih dahulu.');
+    if (!isServerConnected) {
+      onToast('warning', 'Otorisasi Diperlukan', 'Hubungkan akun Google sekolah terlebih dahulu.');
       return;
     }
     setLoadingSheetsList(true);
@@ -338,16 +339,6 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
     }
   };
 
-  const handleOpenGmailModal = async () => {
-    try {
-      const qs = selectedYearId ? `?academicYearId=${selectedYearId}` : '';
-      const res = await apiFetch<{ applicants: ApplicantListItem[] }>(`/api/applicants${qs}`);
-      setApplicantsForGmail(res.applicants || []);
-    } catch {
-      setApplicantsForGmail([]);
-    }
-    setGmailModalOpen(true);
-  };
 
   const handleManualFileSelect = (file: File | undefined) => {
     if (!file) return;
@@ -370,22 +361,17 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
 
   const activeDocTpl =
     docsTemplates.find((t) => t.type === selectedDocsType) || docsTemplates[0];
-  const activeGmailTpl =
-    gmailTemplates.find((t) => t.category === selectedGmailCategory) || gmailTemplates[0];
+  const connectionStateLabel = isServerConnected
+    ? 'TERHUBUNG TERPUSAT'
+    : wsSettings?.tokenStatus === 'REVOKED'
+      ? 'IZIN DICABUT · HUBUNGKAN ULANG'
+      : 'BELUM TERHUBUNG';
 
-  const connectionStateLabel =
-    wsSettings?.isConnected && wsAuth.hasToken
-      ? 'TERHUBUNG'
-      : wsSettings?.isConnected && !wsAuth.hasToken
-        ? 'PERLU OTORISASI ULANG DI SESI INI'
-        : 'BELUM TERHUBUNG';
-
-  const connectionBadgeStyle =
-    wsSettings?.isConnected && wsAuth.hasToken
-      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300'
-      : wsSettings?.isConnected && !wsAuth.hasToken
-        ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
-        : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
+  const connectionBadgeStyle = isServerConnected
+    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300'
+    : wsSettings?.tokenStatus === 'REVOKED' || wsSettings?.tokenStatus === 'ERROR'
+      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+      : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
 
   if (loading && !wsSettings) {
     return (
@@ -418,8 +404,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                 Menghubungkan aplikasi SPMB dengan <strong>Google Drive</strong>,{' '}
-                <strong>Google Sheets</strong>, <strong>Google Docs</strong>, dan{' '}
-                <strong>Gmail</strong> milik sekolah secara aman (database utama PostgreSQL tetap menjadi sumber data utama).
+                <strong>Google Sheets</strong>, dan <strong>Google Docs</strong> milik sekolah secara aman (database utama PostgreSQL tetap menjadi sumber data utama).
               </p>
               {wsSettings?.connectedEmail && (
                 <p className="mt-1.5 text-xs text-slate-700 dark:text-slate-300">
@@ -466,18 +451,16 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                 <span className="gsi-material-button-contents">
                   {connecting
                     ? 'Menghubungkan...'
-                    : wsAuth.hasToken
-                      ? 'Ganti / Otorisasi Ulang Google'
-                      : wsSettings?.isConnected
-                        ? 'Otorisasi Ulang Sesi Google'
-                        : 'Hubungkan Google Workspace'}
+                    : isServerConnected
+                      ? 'Ganti / Hubungkan Ulang Akun Google'
+                      : 'Hubungkan Google Workspace'}
                 </span>
               </div>
             </button>
 
             <button
               type="button"
-              disabled={testing || !wsAuth.hasToken}
+              disabled={testing || !isServerConnected}
               onClick={handleTestConnection}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs font-bold text-[#102A56] hover:bg-[#DBEAFE] disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-200"
             >
@@ -489,19 +472,18 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               <span>Uji Koneksi</span>
             </button>
 
-            {wsSettings?.isConnected && (
+            {isServerConnected && (
               <button
                 type="button"
                 onClick={() =>
                   openConfirm({
                     title: 'Putuskan Koneksi Google Workspace?',
                     message:
-                      'Token sesi Google akan dihapus dan status koneksi dinonaktifkan. Seluruh data di database SPMB, file di Google Drive, dan Google Sheets yang sudah tersimpan tetap aman.',
+                      'Token OAuth Google Workspace sekolah akan dicabut dan dihapus dari server. Seluruh data di database SPMB, file di Google Drive, dan Google Sheets yang sudah tersimpan tetap aman.',
                     confirmLabel: 'Ya, Putuskan Koneksi',
                     danger: true,
                     action: async () => {
                       await disconnectWorkspaceAccountOnServer(false);
-                      await disconnectGoogleWorkspaceSession(false);
                       setTestResult(null);
                       onToast('info', 'Koneksi Diputuskan', 'Google Workspace berhasil diputuskan.');
                     },
@@ -516,9 +498,152 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
           </div>
         </div>
 
+        {wsSettings && (
+          <div
+            className={`rounded-xl border p-3.5 text-xs space-y-2.5 ${
+              wsSettings.oauthConfigured === false
+                ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                : 'border-slate-200 bg-slate-50/80 text-slate-700 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound
+                  className={`h-4 w-4 shrink-0 ${
+                    wsSettings.oauthConfigured === false ? 'text-amber-600' : 'text-[#2563EB]'
+                  }`}
+                />
+                <span className="font-bold">
+                  {wsSettings.oauthConfigured === false
+                    ? 'Konfigurasi OAuth Server Belum Lengkap'
+                    : 'Status & Konfigurasi Server OAuth 2.0 Siap'}
+                </span>
+              </div>
+              {wsSettings.oauthConfigured !== false && (
+                <button
+                  type="button"
+                  onClick={() => setShowOAuthDetails((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#102A56] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300"
+                >
+                  <span>{showOAuthDetails ? 'Sembunyikan Detail' : 'Lihat Detail OAuth'}</span>
+                  {showOAuthDetails ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {(wsSettings.oauthConfigured === false || showOAuthDetails) && (
+              <div className="space-y-2 border-t border-black/10 pt-2.5 dark:border-white/10">
+                {wsSettings.oauthConfigured === false && (
+                  <p>
+                    Variabel environment yang perlu disiapkan pada panel Secrets/Environment Server:{' '}
+                    <code className="font-mono font-semibold">
+                      {(wsSettings.missingEnvVars || []).join(', ') ||
+                        'GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, WORKSPACE_TOKEN_ENCRYPTION_KEY'}
+                    </code>
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[11px]">
+                  <div className="rounded-lg bg-white/80 p-2.5 border border-black/5 dark:bg-slate-900/70 dark:border-white/5">
+                    <p className="font-semibold text-[#102A56] dark:text-slate-200">
+                      OAuth Client ID (Tipe: Web application)
+                    </p>
+                    <p className="mt-0.5 font-mono break-all">
+                      {wsSettings.oauthEnvDetails?.clientIdHint
+                        ? `Terkonfigurasi (${wsSettings.oauthEnvDetails.clientIdHint})`
+                        : 'Belum diisi pada GOOGLE_CLIENT_ID'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 border border-black/5 dark:bg-slate-900/70 dark:border-white/5">
+                    <p className="font-semibold text-[#102A56] dark:text-slate-200">
+                      Authorized Redirect URI Aktual
+                    </p>
+                    <p className="mt-0.5 font-mono break-all">
+                      {wsSettings.expectedRedirectUri || '-'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {(
+                    [
+                      {
+                        name: 'GOOGLE_CLIENT_ID',
+                        ok: Boolean(wsSettings.oauthEnvDetails?.googleClientIdConfigured),
+                      },
+                      {
+                        name: 'GOOGLE_CLIENT_SECRET',
+                        ok: Boolean(wsSettings.oauthEnvDetails?.googleClientSecretConfigured),
+                      },
+                      {
+                        name: 'WORKSPACE_TOKEN_ENCRYPTION_KEY',
+                        ok: Boolean(wsSettings.oauthEnvDetails?.encryptionKeyConfigured),
+                      },
+                      {
+                        name: 'GOOGLE_REDIRECT_URI',
+                        ok: Boolean(
+                          wsSettings.oauthEnvDetails?.googleRedirectUriExplicitConfigured ||
+                            wsSettings.expectedRedirectUri,
+                        ),
+                        autoNote:
+                          !wsSettings.oauthEnvDetails?.googleRedirectUriExplicitConfigured &&
+                          Boolean(wsSettings.expectedRedirectUri),
+                      },
+                    ] as Array<{ name: string; ok: boolean; autoNote?: boolean }>
+                  ).map((item) => (
+                    <span
+                      key={item.name}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono border ${
+                        item.ok
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300'
+                      }`}
+                    >
+                      {item.ok ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <XCircle className="h-3 w-3 shrink-0" />
+                      )}
+                      <span>
+                        {item.name}
+                        {item.autoNote ? ' (otomatis)' : ''}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+
+                <div className="text-[11px] space-y-1">
+                  <p>
+                    <strong>API Google Wajib:</strong>{' '}
+                    {(wsSettings.oauthEnvDetails?.requiredApis || WORKSPACE_REQUIRED_APIS).join(', ')}
+                  </p>
+                  <p className="break-all">
+                    <strong>Scopes Minimum:</strong>{' '}
+                    <code className="font-mono">
+                      {(wsSettings.oauthEnvDetails?.requiredScopes || WORKSPACE_SCOPES).join(' · ')}
+                    </code>
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(wsSettings?.tokenStatus === 'REVOKED' || wsSettings?.tokenStatus === 'ERROR') &&
+          wsSettings?.tokenErrorMessage && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <p className="font-bold">Perhatian Status Token Google Workspace</p>
+              <p className="mt-0.5">{wsSettings.tokenErrorMessage}</p>
+            </div>
+          )}
+
         {/* Service Diagnostics Grid */}
         {testResult && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 border-t border-slate-100 pt-4 dark:border-slate-800">
             {testResult.checks.map((chk) => (
               <div
                 key={chk.service}
@@ -553,7 +678,6 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               { id: 'DRIVE', label: 'A. Google Drive', icon: FolderCheck },
               { id: 'SHEETS', label: 'B. Google Sheets', icon: FileSpreadsheet },
               { id: 'DOCS', label: 'C. Google Docs', icon: FileText },
-              { id: 'GMAIL', label: 'D. Gmail Sekolah', icon: Mail },
               { id: 'LOGS', label: 'Riwayat Integrasi', icon: Activity },
             ] as const
           ).map((t) => {
@@ -594,7 +718,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={!wsAuth.hasToken}
+                disabled={!isServerConnected}
                 onClick={() =>
                   openConfirm({
                     title: 'Siapkan Struktur Folder Google Drive?',
@@ -620,7 +744,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
 
               <button
                 type="button"
-                disabled={!wsAuth.hasToken}
+                disabled={!isServerConnected}
                 onClick={() =>
                   openConfirm({
                     title: 'Cadangkan Database ke Google Drive?',
@@ -698,7 +822,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                 </select>
                 <button
                   type="button"
-                  disabled={loadingDriveFolders || !wsAuth.hasToken}
+                  disabled={loadingDriveFolders || !isServerConnected}
                   onClick={handleLoadDriveFolders}
                   className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] px-3 py-2 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700"
                 >
@@ -753,6 +877,82 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               </div>
             </label>
           </div>
+
+          {/* Audit Penyimpanan Dokumen Pendaftar (PostgreSQL vs Google Drive) */}
+          {driveBackupAudit && (
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FAFC] p-4 space-y-3 dark:border-blue-900/60 dark:bg-slate-800/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-[#102A56] dark:text-blue-200">
+                    Audit Penyimpanan Dokumen Pendaftar (PostgreSQL vs Google Drive)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Memverifikasi keberadaan salinan file asli di folder DOKUMEN PERSYARATAN &amp; arsip PDF di folder PEMBAYARAN tanpa mengubah atau menghapus berkas lama.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingAudit}
+                  onClick={loadDriveAudit}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingAudit ? 'animate-spin' : ''}`} />
+                  <span>Segarkan Audit</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
+                  <p className="text-[10px] font-semibold text-slate-500">Dokumen di PostgreSQL</p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-[#102A56] dark:text-white">
+                    {driveBackupAudit.totalDocumentsInDb}
+                  </p>
+                  <p className="text-[10px] text-slate-400">
+                    Dari {driveBackupAudit.totalApplicantsWithDocs} pendaftar
+                  </p>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                  <p className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    Sudah di Drive (Identik)
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-emerald-700 dark:text-emerald-400">
+                    {driveBackupAudit.totalDocumentsBackedUpInDrive}
+                  </p>
+                  <p className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80">
+                    Folder DOKUMEN PERSYARATAN
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-900/60 dark:bg-amber-950/30">
+                  <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                    Belum di Drive / Diubah
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-amber-700 dark:text-amber-400">
+                    {driveBackupAudit.totalDocumentsNotYetBackedUp +
+                      driveBackupAudit.totalChangedDocumentsPendingSync}
+                  </p>
+                  <p className="text-[10px] text-amber-700/80 dark:text-amber-400/80">
+                    {driveBackupAudit.totalDocumentsNotYetBackedUp} baru ·{' '}
+                    {driveBackupAudit.totalChangedDocumentsPendingSync} berubah
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 dark:border-blue-900/60 dark:bg-blue-950/30">
+                  <p className="text-[10px] font-semibold text-[#102A56] dark:text-blue-200">
+                    Arsip PDF Pembayaran
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-[#2563EB] dark:text-[#60A5FA]">
+                    {driveBackupAudit.totalPaymentArchivesInDrive}
+                  </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Folder PEMBAYARAN
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                {driveBackupAudit.legacyDocumentsNote}
+              </p>
+            </div>
+          )}
 
           {/* 9 Managed Subfolders Grid */}
           <div className="space-y-2.5">
@@ -830,7 +1030,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               </label>
               <button
                 type="button"
-                disabled={!wsAuth.hasToken || !manualUploadFile}
+                disabled={!isServerConnected || !manualUploadFile}
                 onClick={() => {
                   if (!manualUploadFile) return;
                   openConfirm({
@@ -892,7 +1092,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={!wsAuth.hasToken || !wsSettings?.sheetsSpreadsheetId}
+                disabled={!isServerConnected || !wsSettings?.sheetsSpreadsheetId}
                 onClick={() =>
                   openConfirm({
                     title: 'Sinkronkan Data ke Google Sheets?',
@@ -905,11 +1105,13 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                         academicYearId: selectedYearId,
                         autoSync: false,
                       });
-                      syncLocalFromDto(res.settings);
+                      if (res.settings) {
+                        syncLocalFromDto(res.settings);
+                      }
                       onToast(
                         'success',
                         'Sinkronisasi Google Sheets Selesai',
-                        `${res.syncedApplicants} pendaftar disinkronkan (${res.updatedRows} diperbarui, ${res.appendedRows} ditambahkan).`,
+                        `${res.syncedApplicants ?? 0} pendaftar disinkronkan (${res.updatedRows ?? 0} diperbarui, ${res.appendedRows ?? 0} ditambahkan).`,
                       );
                     },
                   })
@@ -979,7 +1181,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                 </select>
                 <button
                   type="button"
-                  disabled={loadingSheetsList || !wsAuth.hasToken}
+                  disabled={loadingSheetsList || !isServerConnected}
                   onClick={handleLoadSpreadsheets}
                   className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900"
                 >
@@ -1011,7 +1213,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
               </div>
               <button
                 type="button"
-                disabled={!wsAuth.hasToken}
+                disabled={!isServerConnected}
                 onClick={() =>
                   openConfirm({
                     title: 'Buat Spreadsheet Master SPMB Baru?',
@@ -1050,7 +1252,7 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                   Sinkronisasi Otomatis Saat Data SPMB Berubah
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Menyinkronkan pembaruan ke Google Sheets secara latar belakang selama sesi Google Anda aktif di browser (tidak mengganggu database utama bila gagal).
+                  Menyinkronkan pembaruan ke Google Sheets secara latar belakang menggunakan koneksi terpusat sekolah (tidak mengganggu database utama bila gagal).
                 </p>
               </div>
             </label>
@@ -1242,140 +1444,17 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* D. GMAIL SEKOLAH                                                  */}
-      {/* ================================================================= */}
-      {section === 'GMAIL' && (
-        <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 sm:p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
-            <div>
-              <h4 className="text-base font-bold text-[#102A56] dark:text-white">
-                D. Integrasi Gmail Sekolah & Template Email SPMB
-              </h4>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Kelola nama pengirim resmi dan 8 template email dengan pratinjau wajib sebelum pengiriman.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleOpenGmailModal()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-4 py-2 text-xs font-bold text-white hover:opacity-95"
-            >
-              <Send className="h-4 w-4" />
-              <span>Tulis & Kirim Email Gmail</span>
-            </button>
-          </div>
-
-          <div className="max-w-md">
-            <label className="block text-xs font-semibold mb-1">
-              Nama Pengirim Resmi (Header From)
-            </label>
-            <input
-              type="text"
-              value={gmailSenderName}
-              onChange={(e) => setGmailSenderName(e.target.value)}
-              className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50 px-3.5 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="lg:col-span-4 space-y-1.5">
-              <p className="text-xs font-bold text-[#102A56] dark:text-blue-300 mb-2">
-                8 Template Email Terkelola
-              </p>
-              {gmailTemplates.map((tpl) => (
-                <button
-                  key={tpl.category}
-                  type="button"
-                  onClick={() => setSelectedGmailCategory(tpl.category)}
-                  className={`w-full rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition-colors ${
-                    selectedGmailCategory === tpl.category
-                      ? 'bg-[#102A56] text-white'
-                      : 'bg-slate-50 text-slate-700 hover:bg-[#DBEAFE]/50 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  {tpl.label}
-                </button>
-              ))}
-            </div>
-
-            {activeGmailTpl && (
-              <div className="lg:col-span-8 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3 dark:border-slate-700 dark:bg-slate-800/40">
-                <div>
-                  <label className="block text-xs font-semibold mb-1">
-                    Subjek Template
-                  </label>
-                  <input
-                    type="text"
-                    value={activeGmailTpl.subject}
-                    onChange={(e) =>
-                      setGmailTemplates((prev) =>
-                        prev.map((item) =>
-                          item.category === activeGmailTpl.category
-                            ? { ...item, subject: e.target.value }
-                            : item,
-                        ),
-                      )
-                    }
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">
-                    Isi Template Email
-                  </label>
-                  <textarea
-                    rows={9}
-                    value={activeGmailTpl.body}
-                    onChange={(e) =>
-                      setGmailTemplates((prev) =>
-                        prev.map((item) =>
-                          item.category === activeGmailTpl.category
-                            ? { ...item, body: e.target.value }
-                            : item,
-                        ),
-                      )
-                    }
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs leading-relaxed dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Placeholder otomatis:{' '}
-                  <code className="font-mono">
-                    {'{no_pendaftaran}'}, {'{nama_siswa}'}, {'{asal_sekolah}'},{' '}
-                    {'{status_berkas}'}, {'{jadwal_wawancara}'}, {'{nilai_tpa}'},{' '}
-                    {'{status_tpa}'}, {'{total_tagihan}'}, {'{sisa_tagihan}'}
-                  </code>
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={savingConfig}
-              onClick={() => void handleSaveConfig()}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#102A56] to-[#2563EB] px-5 py-2.5 text-xs font-bold text-white hover:opacity-95 disabled:opacity-60"
-            >
-              {savingConfig ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              <span>Simpan Template Gmail</span>
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* ================================================================= */}
-      {/* E. RIWAYAT INTEGRASI & PENGIRIMAN EMAIL                           */}
+      {/* D. RIWAYAT INTEGRASI GOOGLE WORKSPACE                             */}
       {/* ================================================================= */}
       {section === 'LOGS' && (
         <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h4 className="text-base font-bold text-[#102A56] dark:text-white">
-                Riwayat Aktivitas Google Workspace & Pengiriman Gmail
+                Riwayat Aktivitas Google Workspace
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Mencatat setiap unggahan Drive, sinkronisasi Sheets, pembuatan Docs, dan status pengiriman Gmail (Terkirim / Gagal).
+                Mencatat aktivitas unggahan Drive, sinkronisasi Sheets, dan pembuatan dokumen Google Docs.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1388,7 +1467,6 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
                 <option value="DRIVE">Google Drive</option>
                 <option value="SHEETS">Google Sheets</option>
                 <option value="DOCS">Google Docs</option>
-                <option value="GMAIL">Gmail</option>
                 <option value="AUTH">Autentikasi</option>
               </select>
               <button
@@ -1468,16 +1546,6 @@ export const GoogleWorkspacePanel: React.FC<GoogleWorkspacePanelProps> = ({
         academicYearId={selectedYearId}
         onToast={onToast}
         onCreated={() => void loadStatus()}
-      />
-
-      <GmailComposeModal
-        open={gmailModalOpen}
-        onClose={() => setGmailModalOpen(false)}
-        defaultCategory={selectedGmailCategory}
-        academicYearId={selectedYearId}
-        applicantsList={applicantsForGmail}
-        onToast={onToast}
-        onSent={() => void loadStatus()}
       />
 
       {confirmState && (

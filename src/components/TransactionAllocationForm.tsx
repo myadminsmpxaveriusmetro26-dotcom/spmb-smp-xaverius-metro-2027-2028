@@ -434,7 +434,7 @@ export const TransactionAllocationForm: React.FC<TransactionAllocationFormProps>
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-end">
                 <div className="lg:col-span-7">
                   <label className="block text-[11px] font-bold text-[#102A56] dark:text-blue-200 mb-1">
-                    Alokasi Komponen (17 Komponen Biaya Pendidikan, Biaya Lainnya &amp; Seragam)
+                    Alokasi Komponen (17 Komponen Biaya Pendidikan, Dana Siswa &amp; Seragam)
                   </label>
                   <select
                     value={selectedComponentKey}
@@ -443,7 +443,7 @@ export const TransactionAllocationForm: React.FC<TransactionAllocationFormProps>
                     }
                     className="w-full rounded-xl border border-[#CBD5E1] bg-slate-50 px-3 py-2 text-xs font-semibold text-[#102A56] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   >
-                    <optgroup label="A. BIAYA PENDIDIKAN">
+                    <optgroup label="A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER & UPP)">
                       {PAYMENT_COMPONENT_CATALOG.filter((c) => c.section === 'A').map((c) => {
                         const li = lineItemMap.get(c.key);
                         const added = selectedKeysSet.has(c.key);
@@ -455,7 +455,7 @@ export const TransactionAllocationForm: React.FC<TransactionAllocationFormProps>
                         );
                       })}
                     </optgroup>
-                    <optgroup label="B. BIAYA LAINNYA">
+                    <optgroup label="B. DANA SISWA">
                       {PAYMENT_COMPONENT_CATALOG.filter((c) => c.section === 'B').map((c) => {
                         const li = lineItemMap.get(c.key);
                         const added = selectedKeysSet.has(c.key);

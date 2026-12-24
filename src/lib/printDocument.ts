@@ -14,7 +14,14 @@ import {
   resolveTransactionAllocations,
 } from './finance.ts';
 import { OFFICIAL_LOGO_URL } from './logoAsset.ts';
-import { resolveActiveSignatureAssets } from './signatureAssets.ts';
+import {
+  computeStampHtmlStyle,
+  resolveActiveSignatureAssets,
+  resolveEffectivePrincipalStamp,
+  resolveEffectiveSecretaryStamp,
+  resolveEffectiveTreasurerStamp,
+  type StampPlacementConfig,
+} from './signatureAssets.ts';
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -326,42 +333,50 @@ function buildBaseDocumentShell(options: {
     }
     .sig-space {
       position: relative;
-      height: 58px;
+      height: 64px;
       display: flex;
       align-items: center;
       justify-content: flex-start;
-      margin: 4px 0;
+      margin: 4px 0 6px;
     }
     .sig-img {
-      max-height: 52px;
-      max-width: 145px;
+      max-height: 62px;
+      max-width: 175px;
       object-fit: contain;
+      mix-blend-mode: multiply;
       position: relative;
       z-index: 2;
     }
     .sig-stamp-img {
       position: absolute;
       left: -10px;
-      top: -4px;
-      width: 64px;
-      height: 64px;
+      top: -2px;
+      width: 84px;
+      height: 84px;
+      aspect-ratio: 1 / 1;
       object-fit: contain;
-      opacity: 0.85;
+      opacity: 0.96;
       mix-blend-mode: multiply;
       pointer-events: none;
       z-index: 1;
     }
     .sig-name {
+      position: relative;
+      z-index: 3;
       font-weight: 800;
       text-decoration: underline;
       color: #0F172A;
     }
     .sig-manual-line {
+      position: relative;
+      z-index: 3;
       font-weight: 600;
       color: #0F172A;
       letter-spacing: 0.02em;
     }
     .sig-niy {
+      position: relative;
+      z-index: 3;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 9.5px;
       color: #334155;
@@ -401,18 +416,32 @@ function buildSigSpaceHtml(
   stampData: string | null,
   sigAlt: string,
   stampAlt = 'Stempel Resmi',
+  stampConfig?: StampPlacementConfig | null,
 ): string {
+  const s = stampData ? computeStampHtmlStyle(stampConfig) : null;
+  const spaceHeightPx = s ? s.spaceHeightPx : 72;
+  const stampStyleAttr = s
+    ? ` style="left:${s.leftPx}px;top:${s.topPx}px;width:${s.sizePx}px;height:${s.sizePx}px;opacity:${s.opacity};"`
+    : '';
+  const sigStyleAttr =
+    s && s.sigOffsetLeftPx > 0 ? ` style="margin-left:${s.sigOffsetLeftPx}px;"` : '';
   return `
-    <div class="sig-space">
-      ${stampData ? `<img src="${escapeHtml(stampData)}" alt="${escapeHtml(stampAlt)}" class="sig-stamp-img" />` : ''}
-      ${sigData ? `<img src="${escapeHtml(sigData)}" alt="${escapeHtml(sigAlt)}" class="sig-img" />` : ''}
+    <div class="sig-space" style="height:${spaceHeightPx}px;">
+      ${stampData ? `<img src="${escapeHtml(stampData)}" alt="${escapeHtml(stampAlt)}" class="sig-stamp-img"${stampStyleAttr} />` : ''}
+      ${sigData ? `<img src="${escapeHtml(sigData)}" alt="${escapeHtml(sigAlt)}" class="sig-img"${sigStyleAttr} />` : ''}
     </div>
   `;
 }
 
-function buildPaymentBreakdownSignatureHtml(settings: SchoolSettingsData | null): string {
+function buildPaymentBreakdownSignatureHtml(
+  settings: SchoolSettingsData | null,
+  options?: { isSimulation?: boolean },
+): string {
   const treasurer = resolveTreasurerIdentity(settings);
   const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
+  const stampToUse = options?.isSimulation
+    ? null
+    : resolveEffectiveTreasurerStamp(settings?.signatureAssets);
   const printDate = formatLongDateId();
   return `
     <div class="signatures">
@@ -427,9 +456,10 @@ function buildPaymentBreakdownSignatureHtml(settings: SchoolSettingsData | null)
         <p class="sig-role">Bendahara Sekolah</p>
         ${buildSigSpaceHtml(
           activeSig.treasurerSignatureData,
-          activeSig.officialStampData,
+          stampToUse,
           'Tanda tangan Bendahara Sekolah',
           'Stempel Sekolah',
+          activeSig.officialStampConfig,
         )}
         <p class="sig-name">${escapeHtml(treasurer.name)}</p>
         ${treasurer.niy ? `<p class="sig-niy">NIY. ${escapeHtml(treasurer.niy)}</p>` : ''}
@@ -441,10 +471,17 @@ function buildPaymentBreakdownSignatureHtml(settings: SchoolSettingsData | null)
 function buildParentTreasurerSignatureHtml(
   parentName: string,
   settings: SchoolSettingsData | null,
-  overrides?: { treasurerName?: string | null; treasurerNiy?: string | null },
+  overrides?: {
+    treasurerName?: string | null;
+    treasurerNiy?: string | null;
+    isSimulation?: boolean;
+  },
 ): string {
   const treasurer = resolveTreasurerIdentity(settings);
   const activeSig = resolveActiveSignatureAssets(settings?.signatureAssets);
+  const stampToUse = overrides?.isSimulation
+    ? null
+    : resolveEffectiveTreasurerStamp(settings?.signatureAssets);
   const sigName = overrides?.treasurerName?.trim() || treasurer.name;
   const sigNiy =
     overrides?.treasurerName !== undefined
@@ -466,9 +503,10 @@ function buildParentTreasurerSignatureHtml(
         <p class="sig-role">Bendahara Sekolah</p>
         ${buildSigSpaceHtml(
           activeSig.treasurerSignatureData,
-          activeSig.officialStampData,
+          stampToUse,
           'Tanda tangan Bendahara Sekolah',
           'Stempel Sekolah',
+          activeSig.officialStampConfig,
         )}
         <p class="sig-name">${escapeHtml(sigName)}</p>
         ${sigNiy ? `<p class="sig-niy">NIY. ${escapeHtml(sigNiy)}</p>` : ''}
@@ -490,9 +528,10 @@ function buildPrincipalSecretarySignatureHtml(settings: SchoolSettingsData | nul
         <p class="sig-role">Kepala ${escapeHtml(schoolName)}</p>
         ${buildSigSpaceHtml(
           activeSig.principalSignatureData,
-          activeSig.officialStampData,
+          resolveEffectivePrincipalStamp(settings?.signatureAssets),
           'Tanda tangan Kepala Sekolah',
           `Stempel ${schoolName}`,
+          activeSig.officialStampConfig,
         )}
         <p class="sig-name">${escapeHtml(principal.name)}</p>
         ${principal.niy ? `<p class="sig-niy">NIY. ${escapeHtml(principal.niy)}</p>` : ''}
@@ -502,9 +541,10 @@ function buildPrincipalSecretarySignatureHtml(settings: SchoolSettingsData | nul
         <p class="sig-role">Sekretaris Sekolah</p>
         ${buildSigSpaceHtml(
           activeSig.secretarySignatureData,
-          activeSig.secretaryStampData,
+          resolveEffectiveSecretaryStamp(settings?.signatureAssets),
           'Tanda tangan Sekretaris Sekolah',
           'Stempel Sekretaris',
+          activeSig.officialStampConfig,
         )}
         <p class="sig-name">${escapeHtml(secretary.name)}</p>
         ${secretary.niy ? `<p class="sig-niy">NIY. ${escapeHtml(secretary.niy)}</p>` : ''}
@@ -526,9 +566,8 @@ function buildPrincipalTreasurerSignatureHtml(settings: SchoolSettingsData | nul
         <p class="sig-role">Kepala ${escapeHtml(schoolName)}</p>
         ${buildSigSpaceHtml(
           activeSig.principalSignatureData,
-          activeSig.officialStampData,
+          null,
           'Tanda tangan Kepala Sekolah',
-          `Stempel ${schoolName}`,
         )}
         <p class="sig-name">${escapeHtml(principal.name)}</p>
         ${principal.niy ? `<p class="sig-niy">NIY. ${escapeHtml(principal.niy)}</p>` : ''}
@@ -538,8 +577,10 @@ function buildPrincipalTreasurerSignatureHtml(settings: SchoolSettingsData | nul
         <p class="sig-role">Bendahara Sekolah</p>
         ${buildSigSpaceHtml(
           activeSig.treasurerSignatureData,
-          null,
+          resolveEffectiveTreasurerStamp(settings?.signatureAssets),
           'Tanda tangan Bendahara Sekolah',
+          `Stempel ${schoolName}`,
+          activeSig.officialStampConfig,
         )}
         <p class="sig-name">${escapeHtml(treasurer.name)}</p>
         ${treasurer.niy ? `<p class="sig-niy">NIY. ${escapeHtml(treasurer.niy)}</p>` : ''}
@@ -648,9 +689,9 @@ export function buildApplicantPaymentPrintHtml(
         </tr>
       </thead>
       <tbody>
-        <tr class="section-row"><td colspan="6">A. BIAYA PENDIDIKAN</td></tr>
+        <tr class="section-row"><td colspan="6">A. RINCIAN BIAYA PENDIDIKAN (SPP, KOMPUTER &amp; UPP)</td></tr>
         ${renderRows(sectionA)}
-        <tr class="section-row"><td colspan="6">B. BIAYA LAINNYA</td></tr>
+        <tr class="section-row"><td colspan="6">B. DANA SISWA</td></tr>
         ${renderRows(sectionB)}
         <tr class="section-row"><td colspan="6">C. PEMBELIAN SERAGAM SEKOLAH</td></tr>
         ${renderRows(sectionC)}
@@ -703,7 +744,7 @@ export function buildApplicantPaymentPrintHtml(
         : ''
     }
 
-    ${buildPaymentBreakdownSignatureHtml(settings)}
+    ${buildPaymentBreakdownSignatureHtml(settings, { isSimulation: isSim })}
   `;
 
   return buildBaseDocumentShell({
@@ -820,7 +861,7 @@ export function buildApplicantUniformPrintHtml(
       </table>
     </div>
 
-    ${buildParentTreasurerSignatureHtml(parentName, settings)}
+    ${buildParentTreasurerSignatureHtml(parentName, settings, { isSimulation: isSim })}
   `;
 
   return buildBaseDocumentShell({
@@ -997,6 +1038,7 @@ export function buildPaymentReceiptPrintHtml(
     ${buildParentTreasurerSignatureHtml(parentName, settings, {
       treasurerName: treasurer.name,
       treasurerNiy: treasurer.niy,
+      isSimulation: isSim,
     })}
   `;
 
@@ -1049,7 +1091,7 @@ export function buildPaymentsRecapPrintHtml(
           <th>Nama Calon Murid</th>
           <th style="text-align: right;">SPP</th>
           <th style="text-align: right;">UPP</th>
-          <th style="text-align: right;">Biaya Lain</th>
+          <th style="text-align: right;">Dana Siswa</th>
           <th style="text-align: right;">Seragam</th>
           <th style="text-align: right;">Total Tagihan</th>
           <th style="text-align: right;">Sudah Dibayar</th>
@@ -1229,7 +1271,166 @@ export async function triggerIframePrint(html: string): Promise<void> {
       }
     };
 
-    iframe.srcdoc = html;
+        iframe.srcdoc = html;
     document.body.appendChild(iframe);
+  });
+}
+
+export interface PrintableApplicantWaveRow {
+  registrationNumber: string;
+  fullName: string;
+  gender: string;
+  nisn: string;
+  originSchoolName: string;
+  registrationMode: string;
+  registrationWave?: string | null;
+  fileReturnStatus: string;
+  interviewStatus: string;
+  initialPaymentStatus: string;
+  currentStatus: string;
+  academicYearCode?: string | null;
+  whatsappNumber?: string;
+}
+
+export function buildApplicantsWaveListPrintHtml(options: {
+  items: PrintableApplicantWaveRow[];
+  yearCode: string;
+  waveLabel: string;
+  groupByWave: boolean;
+  search?: string;
+  settings: SchoolSettingsData | null;
+  waveCounts?: {
+    total: number;
+    wave1: number;
+    wave2: number;
+    wave3: number;
+    unassigned: number;
+  };
+}): string {
+  const formatWave = (w?: string | null) =>
+    w && w.trim() ? w.trim() : 'Belum Ditetapkan';
+
+  const shortPay = (st: string) => {
+    if (st === 'Sudah melakukan pembayaran awal') return 'Sudah Bayar';
+    if (st === 'Pembayaran belum terkonfirmasi') return 'Belum Terkonfirmasi';
+    if (st === 'Belum melakukan pembayaran awal') return 'Belum Bayar';
+    return '-';
+  };
+
+  const renderRows = (rows: PrintableApplicantWaveRow[], startIndex = 0) =>
+    rows
+      .map(
+        (item, idx) => `
+          <tr>
+            <td style="text-align:center;">${startIndex + idx + 1}</td>
+            <td style="font-family:monospace;font-weight:600;color:#102A56;white-space:nowrap;">${escapeHtml(item.registrationNumber)}</td>
+            <td style="font-weight:600;">${escapeHtml(item.fullName)}</td>
+            <td style="text-align:center;">${item.gender === 'Laki-laki' ? 'L' : 'P'}</td>
+            <td style="font-family:monospace;white-space:nowrap;">${escapeHtml(item.nisn)}</td>
+            <td>${escapeHtml(item.originSchoolName)}</td>
+            <td style="text-align:center;white-space:nowrap;">${escapeHtml(item.registrationMode === 'Pendaftaran Online' ? 'Online' : 'Offline')}</td>
+            <td style="text-align:center;white-space:nowrap;">${escapeHtml(formatWave(item.registrationWave))}</td>
+            <td style="text-align:center;">${escapeHtml(item.fileReturnStatus)}</td>
+            <td style="text-align:center;">${escapeHtml(item.interviewStatus)}</td>
+            <td style="text-align:center;">${escapeHtml(shortPay(item.initialPaymentStatus))}</td>
+            <td style="text-align:center;font-weight:600;">${escapeHtml(item.currentStatus)}</td>
+          </tr>
+        `,
+      )
+      .join('');
+
+  let tableBodyHtml = '';
+  if (options.items.length === 0) {
+    tableBodyHtml = `<tr><td colspan="12" style="text-align:center;padding:18px;color:#64748B;">Tidak ada data pendaftar untuk filter yang dipilih.</td></tr>`;
+  } else if (options.groupByWave) {
+    const groups = ['Gelombang 1', 'Gelombang 2', 'Gelombang 3', 'Belum Ditetapkan'];
+    let runningIndex = 0;
+    for (const g of groups) {
+      const grouped = options.items.filter((it) => formatWave(it.registrationWave) === g);
+      if (grouped.length === 0) continue;
+      tableBodyHtml += `
+        <tr style="background:#EFF6FF;">
+          <td colspan="12" style="font-weight:700;color:#102A56;padding:7px 8px;border-top:1.5px solid #93C5FD;">
+            ${escapeHtml(g)} — ${grouped.length} calon murid
+          </td>
+        </tr>
+        ${renderRows(grouped, runningIndex)}
+      `;
+      runningIndex += grouped.length;
+    }
+  } else {
+    tableBodyHtml = renderRows(options.items, 0);
+  }
+
+  const wc = options.waveCounts;
+  const summaryStrip = wc
+    ? `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;font-size:10px;">
+        <div style="border:1px solid #CBD5E1;border-radius:6px;padding:5px 10px;background:#F8FAFC;">
+          <strong>Total Ditampilkan:</strong> ${options.items.length}
+        </div>
+        <div style="border:1px solid #BFDBFE;border-radius:6px;padding:5px 10px;background:#EFF6FF;color:#102A56;">
+          <strong>Gelombang 1:</strong> ${wc.wave1}
+        </div>
+        <div style="border:1px solid #BFDBFE;border-radius:6px;padding:5px 10px;background:#EFF6FF;color:#102A56;">
+          <strong>Gelombang 2:</strong> ${wc.wave2}
+        </div>
+        <div style="border:1px solid #BFDBFE;border-radius:6px;padding:5px 10px;background:#EFF6FF;color:#102A56;">
+          <strong>Gelombang 3:</strong> ${wc.wave3}
+        </div>
+        ${
+          wc.unassigned > 0
+            ? `<div style="border:1px solid #FDE68A;border-radius:6px;padding:5px 10px;background:#FFFBEB;color:#92400E;">
+                <strong>Belum Ditetapkan:</strong> ${wc.unassigned}
+              </div>`
+            : ''
+        }
+      </div>
+    `
+    : '';
+
+  const subtitleParts = [
+    `Tahun Ajaran ${options.yearCode}`,
+    `Filter Gelombang: ${options.waveLabel}`,
+    ...(options.search?.trim() ? [`Pencarian: "${options.search.trim()}"`] : []),
+    `Dicetak: ${formatLongDateId()}`,
+  ];
+
+  const bodyHtml = `
+    ${summaryStrip}
+    <table style="width:100%;border-collapse:collapse;font-size:9px;margin-top:4px;">
+      <thead>
+        <tr style="background:#102A56;color:#FFFFFF;">
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;width:28px;">No</th>
+          <th style="padding:6px 5px;border:1px solid #102A56;text-align:left;">No. Daftar</th>
+          <th style="padding:6px 5px;border:1px solid #102A56;text-align:left;">Nama Calon Murid</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;width:26px;">L/P</th>
+          <th style="padding:6px 5px;border:1px solid #102A56;text-align:left;">NISN</th>
+          <th style="padding:6px 5px;border:1px solid #102A56;text-align:left;">Asal Sekolah</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;">Jalur</th>
+          <th style="padding:6px 5px;border:1px solid #102A56;text-align:center;">Gelombang</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;">Berkas</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;">Wawancara</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;">Bayar Awal</th>
+          <th style="padding:6px 4px;border:1px solid #102A56;text-align:center;">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${tableBodyHtml}
+      </tbody>
+    </table>
+    <style>
+      tbody td { border: 1px solid #CBD5E1; padding: 5px; vertical-align: top; }
+      tbody tr:nth-child(even) { background: #F8FAFC; }
+    </style>
+  `;
+
+  return buildBaseDocumentShell({
+    title: `Daftar Pendaftar SPMB - ${options.waveLabel}`,
+    orientation: 'landscape',
+    settings: options.settings,
+    docTitle: `DAFTAR PENDAFTAR SPMB — ${options.waveLabel.toUpperCase()}`,
+    docSubtitle: subtitleParts.join(' · '),
+    bodyHtml,
   });
 }

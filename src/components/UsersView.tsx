@@ -22,14 +22,27 @@ const ROLES = [
   { id: 'ADMINISTRATOR', label: 'Administrator' },
   { id: 'OPERATOR', label: 'Operator' },
   { id: 'KEPALA_SEKOLAH', label: 'Kepala Sekolah' },
-  { id: 'PANITIA', label: 'Panitia' },
+  { id: 'BENDAHARA', label: 'Bendahara' },
+  { id: 'WAWANCARA', label: 'Wawancara' },
+  { id: 'PROMOSI', label: 'Promosi' },
 ];
+
+const ROLE_LABEL_MAP = new Map(ROLES.map((r) => [r.id, r.label]));
+
+function formatRoleDisplay(roleId: string): string {
+  return ROLE_LABEL_MAP.get(roleId) || roleId.replace(/_/g, ' ');
+}
+
+function isSelectableRole(roleId: string): boolean {
+  return ROLE_LABEL_MAP.has(roleId);
+}
 
 const PERMISSION_LABELS: Array<{ key: keyof UserPermissions; label: string }> = [
   { key: 'canCreateApplicant', label: 'Input Pendaftar Baru' },
   { key: 'canEditApplicant', label: 'Edit Data Pendaftar' },
   { key: 'canDeleteApplicant', label: 'Hapus Data Pendaftar' },
   { key: 'canVerifyApplicant', label: 'Verifikasi Berkas, Wawancara & Pembayaran' },
+  { key: 'canManageStamp', label: 'Kelola Stempel Sekolah (Bendahara)' },
   { key: 'canViewReports', label: 'Lihat Laporan & Statistik' },
   { key: 'canExportReports', label: 'Unduh Excel / PDF' },
   { key: 'canManageAcademicYears', label: 'Kelola Tahun Ajaran' },
@@ -51,6 +64,7 @@ function defaultPermsForRole(role: string): UserPermissions {
         canManageUsers: true,
         canManageSettings: true,
         canBackupRestore: true,
+        canManageStamp: true,
       };
     case 'OPERATOR':
       return {
@@ -64,6 +78,7 @@ function defaultPermsForRole(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: true,
       };
     case 'KEPALA_SEKOLAH':
       return {
@@ -77,6 +92,49 @@ function defaultPermsForRole(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: false,
+      };
+    case 'BENDAHARA':
+      return {
+        canCreateApplicant: false,
+        canEditApplicant: false,
+        canDeleteApplicant: false,
+        canVerifyApplicant: true,
+        canViewReports: true,
+        canExportReports: true,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: true,
+      };
+    case 'WAWANCARA':
+      return {
+        canCreateApplicant: false,
+        canEditApplicant: true,
+        canDeleteApplicant: false,
+        canVerifyApplicant: true,
+        canViewReports: true,
+        canExportReports: false,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: false,
+      };
+    case 'PROMOSI':
+      return {
+        canCreateApplicant: true,
+        canEditApplicant: false,
+        canDeleteApplicant: false,
+        canVerifyApplicant: false,
+        canViewReports: true,
+        canExportReports: false,
+        canManageAcademicYears: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canBackupRestore: false,
+        canManageStamp: false,
       };
     default:
       return {
@@ -90,6 +148,7 @@ function defaultPermsForRole(role: string): UserPermissions {
         canManageUsers: false,
         canManageSettings: false,
         canBackupRestore: false,
+        canManageStamp: false,
       };
   }
 }
@@ -107,11 +166,11 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
   const [fullName, setFullName] = useState('');
   const [position, setPosition] = useState('');
   const [phone, setPhone] = useState('');
-  const [role, setRole] = useState('PANITIA');
+  const [role, setRole] = useState('OPERATOR');
   const [password, setPassword] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [permissions, setPermissions] = useState<UserPermissions>(
-    defaultPermsForRole('PANITIA'),
+    defaultPermsForRole('OPERATOR'),
   );
 
   const [deleteTarget, setDeleteTarget] = useState<ManagedUser | null>(null);
@@ -195,13 +254,14 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
   };
 
   const openEdit = (u: ManagedUser) => {
+    const editableRole = isSelectableRole(u.role) ? u.role : '';
     setEditing(u);
     setUsername(u.username);
     setEmail(u.email);
     setFullName(u.fullName || u.username);
     setPosition(u.position || '');
     setPhone(u.phone || '');
-    setRole(u.role);
+    setRole(editableRole);
     setPassword('');
     setIsActive(u.isActive);
     setPermissions(u.permissions);
@@ -212,7 +272,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
         fullName: u.fullName || u.username,
         position: u.position || '',
         phone: u.phone || '',
-        role: u.role,
+        role: editableRole,
         password: '',
         isActive: u.isActive,
         permissions: u.permissions,
@@ -233,7 +293,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
             fullName,
             position,
             phone,
-            role,
+            ...(role ? { role } : {}),
             isActive,
             permissions,
             ...(password.trim().length >= 6 ? { password } : {}),
@@ -297,7 +357,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
               Manajemen Pengguna & Hak Akses
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Kelola akun Administrator, Operator, Kepala Sekolah, dan Panitia beserta izin akses terperinci.
+              Kelola akun Administrator, Operator, Kepala Sekolah, Bendahara, Wawancara, dan Promosi beserta izin akses terperinci.
             </p>
           </div>
           <button
@@ -347,7 +407,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
                     <td className="py-3.5 px-3 font-mono font-medium">{u.username}</td>
                     <td className="py-3.5 px-3">{u.email}</td>
                     <td className="py-3.5 px-3 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                      {u.role.replace('_', ' ')}
+                      {formatRoleDisplay(u.role)}
                     </td>
                     <td className="py-3.5 px-3">
                       {u.isActive ? (
@@ -470,19 +530,32 @@ export const UsersView: React.FC<UsersViewProps> = ({ currentUser, onToast }) =>
                   <label className="block text-xs font-semibold mb-1">Tingkatan Akun *</label>
                   <select
                     value={role}
+                    required={!editing}
                     onChange={(e) => {
                       const nextRole = e.target.value;
                       setRole(nextRole);
-                      setPermissions(defaultPermsForRole(nextRole));
+                      if (nextRole) {
+                        setPermissions(defaultPermsForRole(nextRole));
+                      }
                     }}
                     className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50 px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-800"
                   >
+                    {editing && !isSelectableRole(editing.role) && (
+                      <option value="" disabled>
+                        Tetap (peran lama)
+                      </option>
+                    )}
                     {ROLES.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.label}
                       </option>
                     ))}
                   </select>
+                  {editing && !isSelectableRole(editing.role) && !role && (
+                    <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                      Akun ini masih memakai peran lama ({editing.role}) dan tetap aktif. Pilih jabatan/tim baru jika ingin memindahkannya.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold mb-1">Nomor HP</label>

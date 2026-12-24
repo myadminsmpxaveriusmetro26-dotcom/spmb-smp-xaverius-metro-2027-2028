@@ -115,6 +115,7 @@ export interface TpaParticipantRow {
   birthDate?: string | null;
   address?: string | null;
   registrationPath?: string | null;
+  registrationWave?: string | null;
   currentStatus: string;
   hasAttended: boolean;
   score: number | null;
@@ -156,6 +157,7 @@ export interface TpaHistoryItem {
   applicantId: number | null;
   applicantName?: string | null;
   registrationNumber?: string | null;
+  registrationWave?: string | null;
   actionType: 'THRESHOLD_CHANGE' | 'SCORE_UPDATE' | 'MANUAL_STATUS' | 'SCORE_SYNC_SHEETS' | string;
   previousValue: string | null;
   newValue: string;
@@ -175,6 +177,7 @@ export interface TpaAnnouncementSnapshotItem {
   birthDate?: string | null;
   address?: string | null;
   registrationPath?: string | null;
+  registrationWave?: string | null;
   score: number | null;
   rank?: number | null;
   passingScore: number;

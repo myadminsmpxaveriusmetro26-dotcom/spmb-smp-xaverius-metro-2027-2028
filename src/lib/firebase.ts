@@ -1,12 +1,37 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  initializeAuth,
+  type Auth,
+} from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
+
+const WORKSPACE_AUTH_APP_NAME = 'spmb-google-workspace-auth';
+
+function getOrCreateWorkspaceAuth(): Auth {
+  const existingApp = getApps().find((item) => item.name === WORKSPACE_AUTH_APP_NAME);
+  if (existingApp) {
+    return getAuth(existingApp);
+  }
+  const workspaceApp = initializeApp(firebaseConfig, WORKSPACE_AUTH_APP_NAME);
+  return initializeAuth(workspaceApp, {
+    persistence: inMemoryPersistence,
+    ...(typeof window !== 'undefined'
+      ? { popupRedirectResolver: browserPopupRedirectResolver }
+      : {}),
+  });
+}
+
+export const workspaceAuth: Auth = getOrCreateWorkspaceAuth();
 
 export enum OperationType {
   CREATE = 'create',
@@ -65,16 +90,3 @@ export const isFirebaseConfigured =
   !firebaseConfig.apiKey.startsWith('REPLACE_WITH_') &&
   Boolean(firebaseConfig.projectId) &&
   !firebaseConfig.projectId.startsWith('REPLACE_WITH_');
-
-async function testConnection() {
-  if (!isFirebaseConfigured) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-void testConnection();

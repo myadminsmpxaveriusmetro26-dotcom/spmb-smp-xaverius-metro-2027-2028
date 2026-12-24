@@ -35,12 +35,12 @@ function ensureGlobalPopstateListener() {
     }
 
     if (rootExitHandler) {
+      window.history.pushState({ __spmbRootSentinel: true }, '');
       const now = Date.now();
-      if (now - lastRootBackAt < 2500) {
+      if (now - lastRootBackAt < 250) {
         return;
       }
       lastRootBackAt = now;
-      window.history.pushState({ __spmbRootSentinel: true }, '');
       rootExitHandler.onWarnExit();
     }
   });
@@ -147,9 +147,9 @@ export function useMobileBackGuard(
 }
 
 /**
- * Sentinel guard on the root Dashboard view so pressing Android Back once shows
- * a toast warning instead of abruptly closing the app, and pressing Back twice
- * within 2.5s lets the browser exit cleanly.
+ * Sentinel guard on the root Dashboard view so pressing Back on Android, iPhone,
+ * or desktop browsers keeps the user on the Dashboard and opens the centered
+ * exit confirmation dialog instead of leaving abruptly.
  */
 export function useDashboardExitGuard(
   active: boolean,
